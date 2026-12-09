@@ -10,6 +10,7 @@ Built for coding, technical work and web research. No account, no cloud: your ch
 ![Rust](https://img.shields.io/badge/Rust-egui-orange?logo=rust&logoColor=white)
 ![Platform](https://img.shields.io/badge/Linux%20%7C%20Windows-blue)
 ![Ollama](https://img.shields.io/badge/Ollama-local-black)
+![License](https://img.shields.io/badge/license-MIT-green)
 ![Privacy](https://img.shields.io/badge/data-stays%20local-2ea44f)
 
 </div>
@@ -106,4 +107,4 @@ The signing key lives in your config dir (`~/.config/marvin-release/signing.key`
 
 ## License
 
-No license has been chosen yet, so all rights are reserved by default. Bundled fonts keep their own licenses (see `assets/fonts/README.md`).
+MIT, see [LICENSE](LICENSE). Bundled fonts keep their own licenses (see `assets/fonts/README.md`).
