@@ -164,7 +164,8 @@ impl App {
     }
 
     fn host(&self) -> Result<String, String> {
-        net::validate_host(&self.settings.host, self.settings.allow_remote_host)
+        // On Windows "localhost" may resolve to ::1 first, which Ollama doesn't listen on, stalling every connection.
+        net::validate_host(&self.settings.host, self.settings.allow_remote_host).map(|h| net::prefer_ipv4_loopback(&h))
     }
 
     pub(crate) fn refresh_models(&mut self) {
@@ -247,7 +248,7 @@ impl App {
         self.stop = Arc::new(AtomicBool::new(false));
         let (tx, ctx, stop) = (self.tx.clone(), ctx.clone(), self.stop.clone());
         let connectors = self.settings.connectors.clone();
-        let params = self.settings.gen_params();
+        let params = self.settings.gen_params(&model);
         let memory_on = self.settings.memory_enabled;
         let (web, sys) = (self.settings.web_search, self.settings.full_system_prompt());
         std::thread::spawn(move || {
@@ -256,10 +257,11 @@ impl App {
                 ctx.request_repaint();
             };
             // Free memory held by models other chats used before loading this chat's model.
-            ollama::unload_others(&host, &model, |m| emit(Event::Status(format!("Unloading {m}…"))));
+            let was_loaded = ollama::unload_others(&host, &model, |m| emit(Event::Status(format!("Unloading {m}…"))));
             let mut msgs = vec![json!({"role": "system", "content": sys})];
             msgs.extend(history);
-            if web && !text.is_empty() {
+            let image_subject = if web { search::image_subject(&text) } else { None };
+            if web && !text.is_empty() && image_subject.is_none() {
                 // Short follow-ups ("why?") are meaningless alone, so prepend the previous question.
                 let query = match &prior_user {
                     Some(p) if text.split_whitespace().count() < 4 => format!("{p} {text}"),
@@ -276,6 +278,18 @@ impl App {
                     Err(e) => emit(Event::Status(format!("Web search failed: {e}"))),
                 }
             }
+            if let Some(subject) = image_subject {
+                emit(Event::Status(format!("Looking for pictures of “{subject}”…")));
+                match search::images(&subject, 4) {
+                    Ok(pics) if !pics.is_empty() => {
+                        let n = msgs.len();
+                        msgs.insert(n - 1, json!({"role": "system", "content": search::pics_context(&pics)}));
+                        emit(Event::Token(search::pics_markdown(&pics)));
+                    }
+                    Ok(_) => emit(Event::Status("No pictures found.".into())),
+                    Err(e) => emit(Event::Status(format!("Picture search failed: {e}"))),
+                }
+            }
             let mut toolbox = mcp::Toolbox::start(&connectors, |w| emit(Event::Status(w)));
             let mut approved: std::collections::HashSet<String> = connectors.iter().filter(|c| c.auto_approve).map(|c| c.name.clone()).collect();
             let mut tools = toolbox.ollama_tools();
@@ -284,7 +298,8 @@ impl App {
             }
             const MAX_ROUNDS: usize = 8;
             for round in 0..MAX_ROUNDS {
-                emit(Event::Status("Thinking…".into()));
+                let waiting = if round == 0 && !was_loaded { format!("Loading {model}…") } else { "Thinking…".into() };
+                emit(Event::Status(waiting));
                 let mut r = ollama::stream_chat(&host, &model, &msgs, &tools, &params, &stop, &emit);
                 if let Some(e) = &r.error {
                     if !tools.is_empty() && e.contains("support tools") {
@@ -374,7 +389,7 @@ impl App {
         if assistant.is_empty() || model.is_empty() {
             return;
         }
-        let (params, tx, ctx) = ( self.settings.gen_params(), self.tx.clone(), ctx.clone());
+        let (params, tx, ctx) = (self.settings.gen_params(&model), self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             if let Some(t) = ollama::generate_title(&host, &model, &user, &assistant, &params) {
                 let _ = tx.send(Event::Title(id, old, t));
@@ -398,6 +413,8 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         self.pull = Some(PullState { name: name.clone(), status: "Starting…".into(), done: 0, total: 0, cancel: cancel.clone() });
         self.model_msg = None;
+        self.settings.unfinished_pull = name.clone();
+        save_settings(&self.settings);
         let (tx, ctx) = (self.model_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             ollama::pull_model(&host, &name, &cancel, |e| {
@@ -505,6 +522,8 @@ impl App {
                     let name = self.pull.take().map(|p| p.name).unwrap_or_default();
                     self.model_msg = Some(Ok(format!("Downloaded {name}")));
                     self.pull_name.clear();
+                    self.settings.unfinished_pull.clear();
+                    save_settings(&self.settings);
                     self.refresh_models();
                 }
                 ModelMsg::Pull(PullEvent::Error(e)) => {
@@ -550,7 +569,10 @@ impl App {
                     last.content += &t;
                     self.status.clear();
                 }
-                Event::Thinking(t) => last.thinking += &t,
+                Event::Thinking(t) => {
+                    last.thinking += &t;
+                    self.status = "Thinking…".into();
+                }
                 Event::Status(s) => self.status = s,
                 Event::Sources(s) => last.sources = s,
                 Event::Tool(t) => last.tool_calls.push(t),

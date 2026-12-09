@@ -94,6 +94,7 @@ impl App {
                             }
                         }
                         self.model_picker(ui);
+                        self.thinking_picker(ui);
                     });
                 });
             });
@@ -137,23 +138,8 @@ impl App {
     fn model_picker(&mut self, ui: &mut egui::Ui) {
         let current = self.chat_model();
         let label = if current.is_empty() { "No models".to_string() } else { crate::util::short(&crate::util::model_parts(&current).0, 24) };
-        let font = egui::FontId::proportional(13.0);
         let enabled = !self.streaming;
-        let galley = ui.painter().layout_no_wrap(label, font, if enabled { TEXT } else { DIM });
-        let size = egui::vec2(galley.size().x + 44.0, 30.0);
-        let (rect, resp) = ui.allocate_exact_size(size, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
-        let hot = enabled && (resp.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)));
-        ui.painter().rect_filled(rect, CornerRadius::same(15), if hot { CARD_HOVER } else { CARD });
-        ui.painter().rect_stroke(rect, CornerRadius::same(15), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
-        let text_pos = egui::pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0);
-        ui.painter().galley(text_pos, galley, TEXT);
-        let c = egui::pos2(rect.right() - 17.0, rect.center().y);
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![c + egui::vec2(-4.5, -2.0), c + egui::vec2(4.5, -2.0), c + egui::vec2(0.0, 3.5)],
-            DIM,
-            Stroke::NONE,
-        ));
-        let resp = resp.on_hover_text("Model for this chat").on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = dropdown_pill(ui, None, &label, enabled).on_hover_text("Model for this chat");
         let mut chosen = None;
         if enabled {
             egui::Popup::menu(&resp).align(egui::RectAlign::TOP_END).gap(8.0).width(280.0).show(|ui| {
@@ -172,6 +158,75 @@ impl App {
             self.set_chat_model(&m);
         }
     }
+
+    /// Whether the model may reason before answering.
+    fn thinking_picker(&mut self, ui: &mut egui::Ui) {
+        use crate::storage::Thinking;
+        let label = match self.settings.thinking {
+            Thinking::Auto => "Thinking: Auto",
+            Thinking::On => "Thinking: On",
+            Thinking::Off => "Thinking: Off",
+        };
+        let enabled = !self.streaming;
+        let resp = dropdown_pill(ui, Some(Icon::Spark), label, enabled).on_hover_text("Let the model reason before answering. Off is faster.");
+        if !enabled {
+            return;
+        }
+        let mut chosen = None;
+        egui::Popup::menu(&resp).align(egui::RectAlign::TOP_END).gap(8.0).width(280.0).show(|ui| {
+            ui.set_min_width(270.0);
+            for (v, title, desc) in [
+                (Thinking::Auto, "Auto", "Only on models that think fast"),
+                (Thinking::On, "On", "Better answers, slower to start"),
+                (Thinking::Off, "Off", "Answers straight away"),
+            ] {
+                if choice_row(ui, title, desc, self.settings.thinking == v).clicked() {
+                    chosen = Some(v);
+                    ui.close();
+                }
+            }
+        });
+        if let Some(v) = chosen {
+            self.settings.thinking = v;
+            self.save();
+        }
+    }
+}
+
+/// Rounded pill with an optional icon, a label and a drop-down arrow; attach a popup to the response.
+fn dropdown_pill(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, enabled: bool) -> egui::Response {
+    let fg = if enabled { TEXT } else { DIM };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(13.0), fg);
+    let lead = if icon.is_some() { 22.0 } else { 0.0 };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 44.0 + lead, 30.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let hot = enabled && (resp.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp)));
+    ui.painter().rect_filled(rect, CornerRadius::same(15), if hot { CARD_HOVER } else { CARD });
+    ui.painter().rect_stroke(rect, CornerRadius::same(15), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    if let Some(icon) = icon {
+        draw_icon(ui.painter(), icon, rect.left_center() + egui::vec2(20.0, 0.0), if enabled { ACCENT_HOVER } else { DIM });
+    }
+    ui.painter().galley(egui::pos2(rect.left() + 14.0 + lead, rect.center().y - galley.size().y / 2.0), galley, fg);
+    let c = egui::pos2(rect.right() - 17.0, rect.center().y);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![c + egui::vec2(-4.5, -2.0), c + egui::vec2(4.5, -2.0), c + egui::vec2(0.0, 3.5)],
+        DIM,
+        Stroke::NONE,
+    ));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Two-line option row with a check mark, for small choice menus.
+fn choice_row(ui: &mut egui::Ui, title: &str, desc: &str, checked: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(260.0), 46.0), egui::Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(8), CARD_HOVER);
+    }
+    ui.painter().text(rect.left_top() + egui::vec2(14.0, 9.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(14.5), TEXT);
+    ui.painter().text(rect.left_top() + egui::vec2(14.0, 27.0), egui::Align2::LEFT_TOP, desc, egui::FontId::proportional(12.0), DIM);
+    if checked {
+        draw_icon(ui.painter(), Icon::Check, rect.right_center() - egui::vec2(18.0, 0.0), ACCENT_HOVER);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Removable chip shown while web search is on.

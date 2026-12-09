@@ -25,6 +25,16 @@ pub struct Chat {
     pub messages: Vec<Message>,
 }
 
+/// Whether models may reason before answering. Auto thinks only on models known to do it quickly.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Thinking {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -41,8 +51,13 @@ pub struct Settings {
     pub temperature: f32,
     /// 0 means a random seed.
     pub seed: u32,
-    /// Empty keeps Ollama's default (e.g. "30m", "-1" to keep loaded).
+    /// Empty uses 30m; e.g. "1h", or "-1" to keep loaded forever.
     pub keep_alive: String,
+    pub thinking: Thinking,
+    /// Load images the model links to without asking first.
+    pub show_images: bool,
+    /// Model whose download was started but not finished, so it can be resumed.
+    pub unfinished_pull: String,
     pub auto_title: bool,
     pub memory_enabled: bool,
     pub memory: Vec<String>,
@@ -63,6 +78,9 @@ impl Default for Settings {
             temperature: 0.7,
             seed: 0,
             keep_alive: String::new(),
+            thinking: Thinking::Auto,
+            show_images: true,
+            unfinished_pull: String::new(),
             auto_title: true,
             memory_enabled: true,
             memory: Vec::new(),
@@ -75,8 +93,13 @@ impl Settings {
         Self::default()
     }
 
-    pub fn gen_params(&self) -> crate::ollama::GenParams {
+    pub fn gen_params(&self, model: &str) -> crate::ollama::GenParams {
         crate::ollama::GenParams {
+            think: match self.thinking {
+                Thinking::On => true,
+                Thinking::Off => false,
+                Thinking::Auto => crate::ollama::thinks_by_default(model),
+            },
             num_ctx: self.num_ctx,
             temperature: self.custom_temperature.then_some(self.temperature),
             seed: self.seed,

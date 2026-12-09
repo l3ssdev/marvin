@@ -18,6 +18,7 @@ pub enum Icon {
     Stop,
     Copy,
     Check,
+    Download,
 }
 
 /// Vector icons drawn with the painter, so they never depend on installed fonts.
@@ -39,6 +40,11 @@ pub fn draw_icon(p: &Painter, icon: Icon, c: Pos2, col: Color32) {
         Icon::Copy => {
             p.rect_stroke(egui::Rect::from_center_size(o(1.5, 1.5), vec2(9.0, 9.0)), 2, st, StrokeKind::Inside);
             poly(vec![o(-3.0, 3.0), o(-5.5, 3.0), o(-5.5, -5.5), o(3.0, -5.5), o(3.0, -3.0)], false);
+        }
+        Icon::Download => {
+            line(o(0.0, -6.0), o(0.0, 3.5));
+            poly(vec![o(-4.0, -0.5), o(0.0, 3.5), o(4.0, -0.5)], false);
+            poly(vec![o(-6.0, 3.0), o(-6.0, 6.5), o(6.0, 6.5), o(6.0, 3.0)], false);
         }
         Icon::Check => poly(vec![o(-5.0, 0.5), o(-1.5, 4.0), o(5.5, -4.0)], false),
         Icon::Min => line(o(-5.0, 3.0), o(5.0, 3.0)),
