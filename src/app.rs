@@ -48,6 +48,8 @@ pub struct App {
     pub(crate) tx: Sender<Event>,
     pub(crate) streaming: bool,
     pub(crate) last_autosave: std::time::Instant,
+    /// Model last preloaded and when, so it is only warmed again after a switch or a long idle.
+    pub(crate) warmed: Option<(String, std::time::Instant)>,
     pub(crate) status: String,
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) show_settings: bool,
@@ -101,6 +103,7 @@ impl App {
             tx,
             streaming: false,
             last_autosave: std::time::Instant::now(),
+            warmed: None,
             status: String::new(),
             stop: Arc::new(AtomicBool::new(false)),
             show_settings: false,
@@ -166,6 +169,30 @@ impl App {
     fn host(&self) -> Result<String, String> {
         // On Windows "localhost" may resolve to ::1 first, which Ollama doesn't listen on, stalling every connection.
         net::validate_host(&self.settings.host, self.settings.allow_remote_host).map(|h| net::prefer_ipv4_loopback(&h))
+    }
+
+    /// Loads the open chat's model in the background: after a start, a chat or model switch, or when typing after a long idle.
+    fn maybe_preload(&mut self) {
+        const IDLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+        if !self.settings.preload_model || self.streaming || self.models.is_empty() {
+            return;
+        }
+        let model = self.chat_model();
+        let due = match &self.warmed {
+            Some((m, at)) => m != &model || (!self.input.trim().is_empty() && at.elapsed() > IDLE),
+            None => true,
+        };
+        if model.is_empty() || !due {
+            return;
+        }
+        let Ok(host) = self.host() else { return };
+        self.warmed = Some((model.clone(), std::time::Instant::now()));
+        let params = self.settings.gen_params(&model);
+        std::thread::spawn(move || {
+            if !ollama::unload_others(&host, &model, |_| {}) {
+                ollama::preload(&host, &model, &params);
+            }
+        });
     }
 
     pub(crate) fn refresh_models(&mut self) {
@@ -244,6 +271,7 @@ impl App {
         self.current = Some(0);
 
         self.streaming = true;
+        self.warmed = Some((model.clone(), std::time::Instant::now()));
         self.scroll_bottom = true;
         self.stop = Arc::new(AtomicBool::new(false));
         let (tx, ctx, stop) = (self.tx.clone(), ctx.clone(), self.stop.clone());
@@ -621,6 +649,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
+        self.maybe_preload();
         if self.streaming || matches!(self.update, UpdateState::Installing | UpdateState::Checking) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }

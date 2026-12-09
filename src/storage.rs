@@ -56,6 +56,8 @@ pub struct Settings {
     pub thinking: Thinking,
     /// Load images the model links to without asking first.
     pub show_images: bool,
+    /// Load the chat model into memory before the first message.
+    pub preload_model: bool,
     /// Model whose download was started but not finished, so it can be resumed.
     pub unfinished_pull: String,
     pub auto_title: bool,
@@ -80,6 +82,7 @@ impl Default for Settings {
             keep_alive: String::new(),
             thinking: Thinking::Auto,
             show_images: true,
+            preload_model: true,
             unfinished_pull: String::new(),
             auto_title: true,
             memory_enabled: true,

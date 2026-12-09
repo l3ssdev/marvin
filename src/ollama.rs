@@ -381,6 +381,13 @@ pub fn unload_others(host: &str, keep: &str, mut on_unload: impl FnMut(&str)) ->
     keep_loaded
 }
 
+/// Loads a model into memory without generating anything, using the same options as a chat so Ollama doesn't reload it later.
+pub fn preload(host: &str, model: &str, params: &GenParams) {
+    let mut body = json!({"model": model, "stream": false});
+    params.apply(&mut body);
+    let _ = agent(Some(Duration::from_secs(300))).post(format!("{host}/api/generate")).send_json(body);
+}
+
 pub enum PullEvent {
     Progress { status: String, done: u64, total: u64 },
     Done,
