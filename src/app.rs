@@ -256,19 +256,35 @@ impl App {
                 let _ = tx.send(e);
                 ctx.request_repaint();
             };
-            // Free memory held by models other chats used before loading this chat's model.
-            let was_loaded = ollama::unload_others(&host, &model, |m| emit(Event::Status(format!("Unloading {m}…"))));
-            let mut msgs = vec![json!({"role": "system", "content": sys})];
-            msgs.extend(history);
+            // Plain picture requests need no model at all: show the pictures right away.
             let image_subject = if web { search::image_subject(&text) } else { None };
-            if web && !text.is_empty() && image_subject.is_none() {
+            if let Some(subject) = &image_subject {
+                emit(Event::Status(format!("Looking for pictures of “{subject}”…")));
+                match search::images(subject, 4) {
+                    Ok(pics) if !pics.is_empty() => {
+                        emit(Event::Token(search::pics_markdown(&pics)));
+                        return emit(Event::Done);
+                    }
+                    Ok(_) => emit(Event::Status("No pictures found.".into())),
+                    Err(e) => emit(Event::Status(format!("Picture search failed: {e}"))),
+                }
+            }
+            // Search while the model loads instead of one after the other.
+            let search_job = (web && !text.is_empty() && image_subject.is_none()).then(|| {
                 // Short follow-ups ("why?") are meaningless alone, so prepend the previous question.
                 let query = match &prior_user {
                     Some(p) if text.split_whitespace().count() < 4 => format!("{p} {text}"),
                     _ => text.clone(),
                 };
                 emit(Event::Status(format!("Searching the web for “{query}”…")));
-                match search::search(&query, 6) {
+                std::thread::spawn(move || search::search(&query, 6))
+            });
+            // Free memory held by models other chats used before loading this chat's model.
+            let was_loaded = ollama::unload_others(&host, &model, |m| emit(Event::Status(format!("Unloading {m}…"))));
+            let mut msgs = vec![json!({"role": "system", "content": sys})];
+            msgs.extend(history);
+            if let Some(job) = search_job {
+                match job.join().unwrap_or_else(|_| Err("search crashed".into())) {
                     Ok(hits) if !hits.is_empty() => {
                         let n = msgs.len();
                         msgs.insert(n - 1, json!({"role": "system", "content": search::to_context(&hits)}));
@@ -276,18 +292,6 @@ impl App {
                     }
                     Ok(_) => emit(Event::Status("No web results found.".into())),
                     Err(e) => emit(Event::Status(format!("Web search failed: {e}"))),
-                }
-            }
-            if let Some(subject) = image_subject {
-                emit(Event::Status(format!("Looking for pictures of “{subject}”…")));
-                match search::images(&subject, 4) {
-                    Ok(pics) if !pics.is_empty() => {
-                        let n = msgs.len();
-                        msgs.insert(n - 1, json!({"role": "system", "content": search::pics_context(&pics)}));
-                        emit(Event::Token(search::pics_markdown(&pics)));
-                    }
-                    Ok(_) => emit(Event::Status("No pictures found.".into())),
-                    Err(e) => emit(Event::Status(format!("Picture search failed: {e}"))),
                 }
             }
             let mut toolbox = mcp::Toolbox::start(&connectors, |w| emit(Event::Status(w)));
