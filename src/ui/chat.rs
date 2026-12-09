@@ -16,14 +16,27 @@ impl App {
         let show_images = self.settings.show_images;
         let avail = ui.available_width();
         let col = avail.min(780.0);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(streaming).show(ui, |ui| {
+        let chat_id = self.chats[idx].id;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(streaming).show_viewport(ui, |ui, view| {
             ui.horizontal(|ui| {
                 ui.add_space(((avail - col) / 2.0).max(0.0));
                 ui.vertical(|ui| {
                     ui.set_width(col - 20.0);
                     ui.add_space(20.0);
+                    let top = ui.cursor().top();
                     for (n, m) in self.chats[idx].messages.iter().enumerate() {
                         let is_last = n + 1 == count;
+                        // Messages far off screen are skipped and replaced by their last measured height.
+                        let start = ui.cursor().top();
+                        if !is_last {
+                            if let Some(&(w, h)) = self.heights.get(&(chat_id, n)) {
+                                let y = start - top;
+                                if (w - col).abs() < 1.0 && (y + h < view.min.y - 1000.0 || y > view.max.y + 1000.0) {
+                                    ui.add_space(h);
+                                    continue;
+                                }
+                            }
+                        }
                         if m.role == "user" {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                                 egui::Frame::new()
@@ -122,6 +135,7 @@ impl App {
                             }
                         }
                         ui.add_space(18.0);
+                        self.heights.insert((chat_id, n), (col, ui.cursor().top() - start));
                     }
                     if scroll {
                         ui.scroll_to_cursor(Some(egui::Align::BOTTOM));

@@ -18,9 +18,9 @@ use crate::theme::*;
 const CODE_BG: Color32 = Color32::from_rgb(11, 11, 14);
 const CODE_HEAD: Color32 = Color32::from_rgb(19, 19, 24);
 
-enum Seg<'a> {
+enum Seg {
     Text(String),
-    Code { lang: &'a str, code: String },
+    Code { lang: String, code: String },
     Table { head: Vec<String>, aligns: Vec<egui::Align>, rows: Vec<Vec<String>> },
     Image { alt: String, url: String },
 }
@@ -104,11 +104,11 @@ fn extract_images(line: &str) -> (String, Vec<(String, String)>) {
 }
 
 /// Splits Markdown text into plain text, tables and images, which get their own widgets.
-fn split_blocks(text: &str) -> Vec<Seg<'static>> {
+fn split_blocks(text: &str) -> Vec<Seg> {
     let lines: Vec<&str> = text.lines().collect();
     let mut segs = Vec::new();
     let mut buf = String::new();
-    let flush = |buf: &mut String, segs: &mut Vec<Seg<'static>>| {
+    let flush = |buf: &mut String, segs: &mut Vec<Seg>| {
         if !buf.is_empty() {
             segs.push(Seg::Text(std::mem::take(buf)));
         }
@@ -155,7 +155,7 @@ fn split_blocks(text: &str) -> Vec<Seg<'static>> {
     segs
 }
 
-fn split(content: &str) -> Vec<Seg<'_>> {
+fn split(content: &str) -> Vec<Seg> {
     let mut segs = Vec::new();
     let mut text = String::new();
     let mut code: Option<(&str, String)> = None;
@@ -163,7 +163,7 @@ fn split(content: &str) -> Vec<Seg<'_>> {
         let t = line.trim_start();
         if t.starts_with("```") {
             match code.take() {
-                Some((lang, body)) => segs.push(Seg::Code { lang, code: body }),
+                Some((lang, body)) => segs.push(Seg::Code { lang: lang.to_string(), code: body }),
                 None => {
                     if !text.is_empty() {
                         segs.extend(text_segs(&std::mem::take(&mut text)));
@@ -181,7 +181,7 @@ fn split(content: &str) -> Vec<Seg<'_>> {
         }
     }
     if let Some((lang, body)) = code {
-        segs.push(Seg::Code { lang, code: body });
+        segs.push(Seg::Code { lang: lang.to_string(), code: body });
     }
     if !text.is_empty() {
         segs.extend(text_segs(&text));
@@ -189,7 +189,7 @@ fn split(content: &str) -> Vec<Seg<'_>> {
     segs
 }
 
-fn text_segs(text: &str) -> Vec<Seg<'static>> {
+fn text_segs(text: &str) -> Vec<Seg> {
     split_blocks(text)
         .into_iter()
         .map(|s| match s {
@@ -246,27 +246,51 @@ fn normalize_glyphs(s: &str) -> String {
         .collect()
 }
 
+/// Parsed blocks per message text, so finished messages aren't re-parsed on every frame.
+fn parsed(content: &str) -> std::rc::Rc<Vec<Seg>> {
+    thread_local! {
+        static PARSED: RefCell<HashMap<u64, std::rc::Rc<Vec<Seg>>>> = RefCell::new(HashMap::new());
+    }
+    let mut h = DefaultHasher::new();
+    content.hash(&mut h);
+    let key = h.finish();
+    PARSED.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some(v) = c.get(&key) {
+            return v.clone();
+        }
+        // The streaming message changes on every token; keep the cache from growing without bound.
+        if c.len() > 400 {
+            c.clear();
+        }
+        let v = std::rc::Rc::new(split(&normalize_glyphs(content)));
+        c.insert(key, v.clone());
+        v
+    })
+}
+
 pub fn render(ui: &mut egui::Ui, cache: &mut CommonMarkCache, content: &str, key: (usize, usize), auto_images: bool) {
-    let content = &normalize_glyphs(content);
-    let mut segs = split(content).into_iter().enumerate().peekable();
-    while let Some((i, seg)) = segs.next() {
-        match seg {
-            Seg::Image { alt, url } if matches!(segs.peek(), Some((_, Seg::Image { .. }))) => {
-                let mut group = vec![(alt, url)];
-                while let Some((_, Seg::Image { .. })) = segs.peek() {
-                    if let Some((_, Seg::Image { alt, url })) = segs.next() {
-                        group.push((alt, url));
-                    }
+    let segs = parsed(content);
+    let mut i = 0;
+    while i < segs.len() {
+        match &segs[i] {
+            Seg::Image { .. } if matches!(segs.get(i + 1), Some(Seg::Image { .. })) => {
+                let mut group = Vec::new();
+                while let Some(Seg::Image { alt, url }) = segs.get(i) {
+                    group.push((alt.clone(), url.clone()));
+                    i += 1;
                 }
                 gallery_block(ui, &group, auto_images);
+                continue;
             }
             Seg::Text(t) => {
-                CommonMarkViewer::new().show(ui, cache, &t);
+                CommonMarkViewer::new().show(ui, cache, t);
             }
-            Seg::Code { lang, code } => code_block(ui, lang, &code, (key, i)),
-            Seg::Table { head, aligns, rows } => table_block(ui, &head, &aligns, &rows, (key, i)),
-            Seg::Image { alt, url } => image_block(ui, &alt, &url, auto_images),
+            Seg::Code { lang, code } => code_block(ui, lang, code, (key, i)),
+            Seg::Table { head, aligns, rows } => table_block(ui, head, aligns, rows, (key, i)),
+            Seg::Image { alt, url } => image_block(ui, alt, url, auto_images),
         }
+        i += 1;
     }
 }
 

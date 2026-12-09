@@ -49,6 +49,8 @@ pub struct App {
     pub(crate) streaming: bool,
     pub(crate) last_autosave: std::time::Instant,
     /// Model last preloaded and when, so it is only warmed again after a switch or a long idle.
+    /// Last measured height of each rendered message, keyed by (chat id, index), with the column width it was measured at.
+    pub(crate) heights: std::collections::HashMap<(u64, usize), (f32, f32)>,
     pub(crate) warmed: Option<(String, std::time::Instant)>,
     pub(crate) status: String,
     pub(crate) stop: Arc<AtomicBool>,
@@ -104,6 +106,7 @@ impl App {
             streaming: false,
             last_autosave: std::time::Instant::now(),
             warmed: None,
+            heights: std::collections::HashMap::new(),
             status: String::new(),
             stop: Arc::new(AtomicBool::new(false)),
             show_settings: false,
