@@ -38,6 +38,8 @@ Chats are stored one file each in `~/.local/share/marvin/chats/`; export any ans
 
 **Download:** grab the latest build for Linux or Windows from the [Releases page](https://github.com/l3ssdev/marvin/releases/latest), unpack it and run `marvin` (needs [Ollama](https://ollama.com) running).
 
+**Windows:** the binary isn't code-signed yet, so SmartScreen shows "Windows protected your PC". Click **More info** then **Run anyway**, or build from source below.
+
 **Or build from source:**
 
 ```sh
