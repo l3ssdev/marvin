@@ -38,7 +38,7 @@ impl App {
     }
 
     pub(crate) fn input_box(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, width: f32) {
-        egui::Frame::new()
+        let frame = egui::Frame::new()
             .fill(INPUT)
             .stroke(Stroke::new(1.0, BORDER))
             .corner_radius(CornerRadius::same(18))
@@ -60,7 +60,24 @@ impl App {
                     }
                     ui.add_space(4.0);
                 }
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+                let matches = self.slash_matches();
+                let mut enter = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+                if !matches.is_empty() {
+                    self.slash_sel = self.slash_sel.min(matches.len() - 1);
+                    let (down, up, tab) = ui.input_mut(|i| {
+                        (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+                    });
+                    if down {
+                        self.slash_sel = (self.slash_sel + 1) % matches.len();
+                    }
+                    if up {
+                        self.slash_sel = (self.slash_sel + matches.len() - 1) % matches.len();
+                    }
+                    if tab || (enter && self.input.trim_end() != matches[self.slash_sel].0.trim_end()) {
+                        self.input = matches[self.slash_sel].0.to_string();
+                        enter = false;
+                    }
+                }
                 let resp = ui.add(
                     egui::TextEdit::multiline(&mut self.input)
                         .hint_text("Ask anything — code, debugging, research…")
@@ -98,10 +115,60 @@ impl App {
                     });
                 });
             });
+        self.slash_popup(ctx, frame.response.rect);
     }
 }
 
+const SLASH_COMMANDS: [(&str, &str); 2] = [
+    ("/compact", "Summarise older messages to free up context"),
+    ("/remember ", "Save a fact to memory, e.g. /remember I prefer Rust"),
+];
+
 impl App {
+    /// Commands matching what has been typed, while the input is just a slash word.
+    fn slash_matches(&self) -> Vec<(&'static str, &'static str)> {
+        let t = self.input.as_str();
+        let word = t.trim_end();
+        if !word.starts_with('/') || word.contains(char::is_whitespace) {
+            return Vec::new();
+        }
+        SLASH_COMMANDS.iter().copied().filter(|c| c.0.starts_with(word)).collect()
+    }
+
+    /// Floating list of commands above the input box.
+    fn slash_popup(&mut self, ctx: &egui::Context, anchor: egui::Rect) {
+        let matches = self.slash_matches();
+        if matches.is_empty() {
+            return;
+        }
+        let mut picked = None;
+        egui::Area::new(egui::Id::NULL.with("slash_popup")).order(egui::Order::Foreground).pivot(egui::Align2::LEFT_BOTTOM).fixed_pos(anchor.left_top() + egui::vec2(8.0, -8.0)).show(ctx, |ui| {
+            egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0, BORDER)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(6)).show(ui, |ui| {
+                ui.set_width((anchor.width() * 0.6).clamp(260.0, 460.0));
+                for (i, (cmd, desc)) in matches.iter().enumerate() {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+                    if resp.hovered() {
+                        self.slash_sel = i;
+                    }
+                    if i == self.slash_sel {
+                        ui.painter().rect_filled(rect, CornerRadius::same(8), CARD_HOVER);
+                    }
+                    ui.painter().text(rect.left_top() + egui::vec2(10.0, 8.0), egui::Align2::LEFT_TOP, cmd.trim_end(), egui::FontId::monospace(14.0), ACCENT_HOVER);
+                    ui.painter().text(rect.left_top() + egui::vec2(10.0, 24.0), egui::Align2::LEFT_TOP, desc, egui::FontId::proportional(12.0), DIM);
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        picked = Some(*cmd);
+                    }
+                }
+            });
+        });
+        if let Some(cmd) = picked {
+            self.input = cmd.to_string();
+            if cmd.trim_end() == "/compact" {
+                self.send(ctx);
+            }
+        }
+    }
+
     /// "+" button with a menu for photos, files and web search.
     fn plus_menu(&mut self, ui: &mut egui::Ui) {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
