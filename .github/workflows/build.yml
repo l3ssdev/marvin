@@ -1,5 +1,7 @@
 name: build
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
