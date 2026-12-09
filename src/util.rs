@@ -19,8 +19,7 @@ pub fn save_markdown(title: &str, content: &str) -> Result<String, String> {
 /// Creates `~/Downloads/<base>[-n].<ext>` without overwriting anything; returns the path.
 pub fn write_download(base: &str, ext: &str, data: &[u8]) -> Result<String, String> {
     use std::io::Write;
-    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
-    let dir = std::path::Path::new(&home).join("Downloads");
+    let dir = dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads"))).ok_or("Cannot find the Downloads folder")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     for n in 0..1000 {
         let name = if n == 0 { format!("{base}.{ext}") } else { format!("{base}-{n}.{ext}") };
@@ -63,3 +62,7 @@ pub fn model_parts(name: &str) -> (String, String) {
     let detail = [org, tag].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
     (title.to_string(), detail)
 }
+
+/// Windows process flag that stops helper programs from flashing a console window.
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;

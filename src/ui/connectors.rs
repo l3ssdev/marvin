@@ -104,7 +104,8 @@ impl App {
             }
             ui.label(RichText::new("Presets:").size(12.5).color(DIM));
             if small_button(ui, "Files").clicked() {
-                let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+                let home = dirs::home_dir().map(|h| h.display().to_string()).unwrap_or_else(|| "/".into());
+                let home = if home.contains(' ') { format!("\"{home}\"") } else { home };
                 self.conn_name = "Files".into();
                 self.conn_cmd = format!("npx -y @modelcontextprotocol/server-filesystem {home}");
             }

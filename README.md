@@ -8,7 +8,7 @@
 Built for coding, technical work and web research. No account, no cloud: your chats stay on your machine.
 
 ![Rust](https://img.shields.io/badge/Rust-egui-orange?logo=rust&logoColor=white)
-![Platform](https://img.shields.io/badge/Linux-X11%20%7C%20Wayland-blue?logo=linux&logoColor=white)
+![Platform](https://img.shields.io/badge/Linux%20%7C%20Windows-blue)
 ![Ollama](https://img.shields.io/badge/Ollama-local-black)
 ![Privacy](https://img.shields.io/badge/data-stays%20local-2ea44f)
 
@@ -39,15 +39,15 @@ Chats are stored one file each in `~/.local/share/marvin/chats/`; export any ans
 git clone https://github.com/l3ssdev/marvin.git
 cd marvin
 cargo build --release
-./target/release/marvin
+./target/release/marvin      # Windows: target\release\marvin.exe
 ```
 
 **Requirements**
 
-- Linux with X11 or Wayland (developed on Ubuntu)
+- Linux (X11 or Wayland) or Windows 10/11
 - [Rust toolchain](https://rustup.rs)
 - [Ollama](https://ollama.com) on `localhost:11434` with at least one model pulled
-- Optional: `npx` (Node) / `uvx` (uv) for connectors, `pdftotext` (poppler-utils) for PDFs, `zenity` for the file picker
+- Optional: `npx` (Node) / `uvx` (uv) for connectors, `pdftotext` (poppler) for PDFs, `zenity` for the Linux file picker (Windows uses the built-in dialog)
 
 Run the tests with `cargo test --release`.
 
@@ -78,7 +78,7 @@ Enabled connectors start with each message and stop afterwards. The model must s
    ```
 3. Upload `latest.json` and the binary, and set the manifest URL in Settings → Updates
 
-The signing key lives in `~/.config/marvin-release/signing.key`: back it up.
+The signing key lives in your config dir (`~/.config/marvin-release/signing.key` on Linux): back it up.
 
 ## 🗺️ Layout
 

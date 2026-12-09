@@ -82,7 +82,6 @@ fn current_exe() -> Result<std::path::PathBuf, String> {
 }
 
 pub fn install(m: &Manifest) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     if !is_secure_url(&m.url) || !is_newer(&m.version, VERSION) {
         return Err("Refusing to install this update".into());
     }
@@ -100,12 +99,30 @@ pub fn install(m: &Manifest) -> Result<(), String> {
     let exe = current_exe()?;
     let staged = exe.with_extension("update");
     std::fs::write(&staged, &bytes).map_err(|e| format!("Cannot write next to {}: {e}", exe.display()))?;
-    let done = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).and_then(|_| std::fs::rename(&staged, &exe));
+    let done = replace_exe(&staged, &exe);
     if let Err(e) = done {
         let _ = std::fs::remove_file(&staged);
         return Err(format!("Could not replace the app: {e}"));
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn replace_exe(staged: &std::path::Path, exe: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(staged, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::rename(staged, exe)
+}
+
+/// Windows cannot overwrite a running exe but can rename it, so move it aside first.
+#[cfg(windows)]
+fn replace_exe(staged: &std::path::Path, exe: &std::path::Path) -> std::io::Result<()> {
+    let old = exe.with_extension("old");
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(exe, &old)?;
+    std::fs::rename(staged, exe).inspect_err(|_| {
+        let _ = std::fs::rename(&old, exe);
+    })
 }
 
 pub fn restart() {

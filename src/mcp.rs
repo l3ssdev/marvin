@@ -46,14 +46,26 @@ impl Drop for Client {
 /// uv or cargo are missing from PATH. Add the usual per-user locations.
 fn extended_path() -> std::ffi::OsString {
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            dirs.push(std::path::PathBuf::from(appdata).join("npm"));
+        }
+        for var in ["ProgramFiles", "LOCALAPPDATA"] {
+            if let Some(base) = std::env::var_os(var).map(std::path::PathBuf::from) {
+                dirs.push(base.join("nodejs"));
+                dirs.push(base.join("Programs").join("nodejs"));
+            }
+        }
+    }
+    if let Some(home) = dirs::home_dir() {
         if let Ok(rd) = std::fs::read_dir(home.join(".nvm/versions/node")) {
             let mut v: Vec<_> = rd.flatten().map(|e| e.path().join("bin")).collect();
             v.sort();
             v.reverse();
             dirs.extend(v);
         }
-        for d in [".local/bin", ".cargo/bin", ".volta/bin", ".bun/bin", ".pyenv/shims"] {
+        for d in [".local/bin", ".cargo/bin", ".volta/bin", ".bun/bin", ".pyenv/shims", ".local/share/uv/tools"] {
             dirs.push(home.join(d));
         }
     }
@@ -63,6 +75,21 @@ fn extended_path() -> std::ffi::OsString {
         dirs.extend(std::env::split_paths(&cur));
     }
     std::env::join_paths(dirs).unwrap_or_default()
+}
+
+/// Windows only runs `.exe` files by bare name; tools like `npx` are `.cmd` shims, so look them up in PATH.
+fn resolve_program(program: &str, path: &std::ffi::OsStr) -> std::ffi::OsString {
+    if cfg!(windows) && std::path::Path::new(program).extension().is_none() && !program.contains(['/', '\\']) {
+        for dir in std::env::split_paths(path) {
+            for ext in ["exe", "cmd", "bat"] {
+                let candidate = dir.join(format!("{program}.{ext}"));
+                if candidate.is_file() {
+                    return candidate.into_os_string();
+                }
+            }
+        }
+    }
+    program.into()
 }
 
 /// Splits a command line on whitespace, honouring "double" and 'single' quotes (no shell, no expansion).
@@ -100,7 +127,13 @@ impl Client {
         let mut parts = argv.iter();
         let program = parts.next().ok_or("Empty command")?;
         let path = extended_path();
-        let mut child = Command::new(program)
+        let mut cmd = Command::new(resolve_program(program, &path));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(crate::util::CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
             .args(parts)
             .env("PATH", &path)
             .stdin(Stdio::piped())

@@ -36,14 +36,16 @@ pub fn load(path: &Path) -> Result<Attachment, String> {
         return Ok(Attachment { name, text: None, image: Some(image) });
     }
     if ext == "pdf" {
-        let out = Command::new("pdftotext")
+        let mut cmd = Command::new("pdftotext");
+        no_window(&mut cmd);
+        let out = cmd
             .arg("-layout")
             .arg(path)
             .arg("-")
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
-            .map_err(|_| format!("{name}: PDF support needs `pdftotext` (sudo apt install poppler-utils)"))?;
+            .map_err(|_| format!("{name}: PDF support needs `pdftotext` (Linux: sudo apt install poppler-utils; Windows: install poppler and add it to PATH)"))?;
         if !out.status.success() {
             return Err(format!("{name}: could not read this PDF"));
         }
@@ -61,7 +63,18 @@ pub fn load(path: &Path) -> Result<Attachment, String> {
     Ok(Attachment { name, text: Some(clip(text)), image: None })
 }
 
-/// Opens the desktop file chooser via `zenity`, if installed.
+fn no_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::util::CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+/// Opens the desktop file chooser: `zenity` on Linux, the Windows file dialog via PowerShell.
+#[cfg(not(windows))]
 pub fn pick(multiple: bool, images_only: bool) -> Result<Vec<PathBuf>, String> {
     let mut cmd = Command::new("zenity");
     cmd.args(["--file-selection", "--separator=\n"]);
@@ -73,6 +86,24 @@ pub fn pick(multiple: bool, images_only: bool) -> Result<Vec<PathBuf>, String> {
     }
     let out = cmd.stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(|_| "File picker needs `zenity`; you can also drop files onto the window".to_string())?;
     Ok(String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect())
+}
+
+#[cfg(windows)]
+pub fn pick(multiple: bool, images_only: bool) -> Result<Vec<PathBuf>, String> {
+    let filter = if images_only { "Images|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp" } else { "All files|*.*" };
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = ${}; $d.Filter = '{filter}'; if ($d.ShowDialog() -eq 'OK') {{ $d.FileNames | ForEach-Object {{ $_ }} }}",
+        if multiple { "true" } else { "false" }
+    );
+    let mut cmd = Command::new("powershell");
+    no_window(&mut cmd);
+    let out = cmd
+        .args(["-NoProfile", "-STA", "-Command", &script])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| "Could not open the file picker; you can also drop files onto the window".to_string())?;
+    Ok(String::from_utf8_lossy(&out.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect())
 }
 
 #[cfg(test)]
