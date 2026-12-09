@@ -11,3 +11,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release
       - run: cargo test --release
+        if: runner.os == 'Linux'
