@@ -35,6 +35,10 @@ Chats are stored one file each in `~/.local/share/marvin/chats/`; export any ans
 
 ## 🚀 Quick start
 
+**Download:** grab the latest build for Linux or Windows from the [Releases page](https://github.com/l3ssdev/marvin/releases/latest), unpack it and run `marvin` (needs [Ollama](https://ollama.com) running).
+
+**Or build from source:**
+
 ```sh
 git clone https://github.com/l3ssdev/marvin.git
 cd marvin
@@ -68,7 +72,15 @@ Enabled connectors start with each message and stop afterwards. The model must s
 - Data directory is private (`0700`); tool output is treated as untrusted input
 - Updates require an HTTPS manifest and a valid signature
 
-## 📦 Releasing an update
+## 📦 Publishing a release
+
+Push a version tag and GitHub Actions builds Linux and Windows binaries and attaches them to a release:
+
+```sh
+git tag v1.0.0 && git push origin v1.0.0
+```
+
+## 📦 Releasing an in-app update
 
 1. Bump the version in `Cargo.toml` and run `cargo build --release`
 2. Publish and sign:
