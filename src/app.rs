@@ -247,6 +247,7 @@ impl App {
         self.input.clear();
         self.notice.clear();
         let attachments = std::mem::take(&mut self.attachments);
+        let attachments_empty = attachments.is_empty();
         let model = self.chat_model();
         let mut chat = match self.current {
             Some(i) => self.chats.remove(i),
@@ -276,9 +277,13 @@ impl App {
         self.stop = Arc::new(AtomicBool::new(false));
         let (tx, ctx, stop) = (self.tx.clone(), ctx.clone(), self.stop.clone());
         let connectors = self.settings.connectors.clone();
-        let params = self.settings.gen_params(&model);
+        let smalltalk = attachments_empty && search::is_smalltalk(&text);
+        let mut params = self.settings.gen_params(&model);
+        if smalltalk {
+            params.think = false;
+        }
         let memory_on = self.settings.memory_enabled;
-        let (web, sys) = (self.settings.web_search, self.settings.full_system_prompt());
+        let (web, sys) = (self.settings.web_search && !smalltalk, self.settings.full_system_prompt());
         std::thread::spawn(move || {
             let emit = |e: Event| {
                 let _ = tx.send(e);
@@ -324,8 +329,8 @@ impl App {
             }
             let mut toolbox = mcp::Toolbox::start(&connectors, |w| emit(Event::Status(w)));
             let mut approved: std::collections::HashSet<String> = connectors.iter().filter(|c| c.auto_approve).map(|c| c.name.clone()).collect();
-            let mut tools = toolbox.ollama_tools();
-            if memory_on {
+            let mut tools = if smalltalk { Vec::new() } else { toolbox.ollama_tools() };
+            if memory_on && !smalltalk {
                 tools.push(remember_tool());
             }
             const MAX_ROUNDS: usize = 8;
@@ -334,7 +339,8 @@ impl App {
                 emit(Event::Status(waiting));
                 let mut r = ollama::stream_chat(&host, &model, &msgs, &tools, &params, &stop, &emit);
                 if let Some(e) = &r.error {
-                    if !tools.is_empty() && e.contains("support tools") {
+                    // "invalid character" is Ollama failing to parse a malformed tool call the model wrote
+                    if !tools.is_empty() && (e.contains("support tools") || e.contains("invalid character")) {
                         emit(Event::Status("This model can't use connectors or memory tools; answering without them.".into()));
                         tools.clear();
                         r = ollama::stream_chat(&host, &model, &msgs, &tools, &params, &stop, &emit);

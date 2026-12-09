@@ -44,7 +44,7 @@ impl App {
                         } else {
                             if !m.thinking.is_empty() {
                                 let live = streaming && is_last && m.content.is_empty();
-                                reasoning_block(ui, egui::Id::NULL.with(("think", idx, n)), &m.thinking, live);
+                                reasoning_block(ui, egui::Id::NULL.with(("think", idx, n)), m.thinking.trim_start().trim_start_matches("<think>").trim_start(), live);
                             }
                             if !m.sources.is_empty() {
                                 egui::CollapsingHeader::new(RichText::new(format!("{} sources", m.sources.len())).color(DIM))

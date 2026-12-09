@@ -96,6 +96,18 @@ pub fn search(query: &str, max: usize) -> Result<Vec<Hit>, String> {
     Ok(hits)
 }
 
+/// Greetings, thanks and similar chatter that needs no search, tools or deep thinking.
+pub fn is_smalltalk(text: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "hi", "hello", "hey", "hei", "hej", "yo", "sup", "hiya", "howdy", "thanks", "thank", "you", "thx", "ty", "ok", "okay", "cool", "nice", "great", "good", "morning", "evening",
+        "afternoon", "night", "bye", "goodbye", "how", "are", "is", "it", "going", "whats", "what's", "up", "there", "again", "so", "much", "very", "lol", "haha", "yes", "no", "sure",
+        "please", "marvin", "all", "right", "got", "i", "see", "perfect", "awesome", "wow", "hmm",
+    ];
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
+    !words.is_empty() && words.len() <= 6 && words.iter().all(|w| WORDS.contains(w))
+}
+
 pub struct Pic {
     pub title: String,
     pub url: String,
@@ -222,6 +234,15 @@ pub fn to_sources(hits: &[Hit]) -> Vec<Source> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_smalltalk() {
+        assert!(is_smalltalk("Hello"));
+        assert!(is_smalltalk("hey, how are you?"));
+        assert!(is_smalltalk("Thanks!"));
+        assert!(!is_smalltalk("hello world in rust"));
+        assert!(!is_smalltalk(""));
+    }
 
     #[test]
     fn detects_image_requests() {
