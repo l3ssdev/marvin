@@ -1,0 +1,14 @@
+/target
+**/*.rs.bk
+
+# Release signing material and local data must never be published
+*.key
+signing.key
+.env
+.env.*
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+*.swp
