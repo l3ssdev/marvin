@@ -653,12 +653,13 @@ fn image_block(ui: &mut egui::Ui, alt: &str, url: &str, auto: bool) {
         }
         Some(Err(e)) => {
             card(ui, &mut |ui| {
-                ui.label(RichText::new(format!("Image could not be loaded: {e}")).size(13.0).color(DIM));
-                ui.label(RichText::new(crate::webimg::host_of(url)).small().color(DIM));
-                if ui.small_button("Retry").clicked() {
-                    TEX.with(|c| c.borrow_mut().remove(url));
-                    crate::webimg::request(url, ui.ctx());
-                }
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Image unavailable · {} · {e}", crate::webimg::host_of(url))).size(12.5).color(DIM));
+                    if ui.small_button("Retry").clicked() {
+                        TEX.with(|c| c.borrow_mut().remove(url));
+                        crate::webimg::request(url, ui.ctx());
+                    }
+                });
             });
         }
         None if crate::webimg::is_loading(url) => {

@@ -82,18 +82,7 @@ impl App {
                                 reasoning_block(ui, egui::Id::NULL.with(("think", idx, n)), m.thinking.trim_start().trim_start_matches("<think>").trim_start(), live);
                             }
                             if !m.sources.is_empty() {
-                                egui::CollapsingHeader::new(RichText::new(format!("{} sources", m.sources.len())).color(DIM))
-                                    .id_salt(("src", idx, n))
-                                    .show(ui, |ui| {
-                                        for (i, s) in m.sources.iter().enumerate() {
-                                            let label = format!("[{}] {}", i + 1, s.title);
-                                            if is_web_url(&s.url) {
-                                                ui.hyperlink_to(label, &s.url);
-                                            } else {
-                                                ui.label(label);
-                                            }
-                                        }
-                                    });
+                                sources_block(ui, egui::Id::NULL.with(("src", idx, n)), &m.sources);
                             }
                             let n_tools = m.tools.len() + m.tool_calls.len();
                             if n_tools > 0 {
@@ -192,17 +181,17 @@ fn action_chip(ui: &mut egui::Ui, icon: crate::icons::Icon, label: &str) -> egui
 }
 
 /// Collapsible "Reasoning" section: a pill header and the thoughts in a quote-style block.
-fn reasoning_block(ui: &mut egui::Ui, id: egui::Id, text: &str, live: bool) {
-    use crate::icons::{draw_icon, Icon};
+/// Rounded toggle button with an icon and a chevron; returns the state to show the body with.
+fn pill(ui: &mut egui::Ui, id: egui::Id, icon: crate::icons::Icon, label: &str, accent: bool) -> egui::collapsing_header::CollapsingState {
+    use crate::icons::draw_icon;
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-    let label = if live { "Thinking…" } else { "Reasoning" };
     let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(13.0), DIM);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 62.0, 28.0), egui::Sense::click());
     let open = state.openness(ui.ctx());
     let col = if resp.hovered() { TEXT } else { DIM };
     ui.painter().rect_filled(rect, CornerRadius::same(14), if resp.hovered() { CARD_HOVER } else { CARD });
     ui.painter().rect_stroke(rect, CornerRadius::same(14), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
-    draw_icon(ui.painter(), Icon::Spark, rect.left_center() + egui::vec2(18.0, 0.0), if live { ACCENT_HOVER } else { col });
+    draw_icon(ui.painter(), icon, rect.left_center() + egui::vec2(18.0, 0.0), if accent { ACCENT_HOVER } else { col });
     ui.painter().galley(egui::pos2(rect.left() + 34.0, rect.center().y - galley.size().y / 2.0), galley, col);
     let c = egui::pos2(rect.right() - 16.0, rect.center().y);
     let dx = 4.5;
@@ -213,11 +202,46 @@ fn reasoning_block(ui: &mut egui::Ui, id: egui::Id, text: &str, live: bool) {
         vec![c + egui::vec2(-dx, -2.0), c + egui::vec2(0.0, 2.5), c + egui::vec2(dx, -2.0)]
     };
     ui.painter().add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
-    if live {
-        ui.ctx().request_repaint();
-    }
     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         state.toggle(ui);
+    }
+    state
+}
+
+/// Numbered list of the web pages an answer was based on.
+fn sources_block(ui: &mut egui::Ui, id: egui::Id, sources: &[crate::ollama::Source]) {
+    let label = format!("{} source{}", sources.len(), if sources.len() == 1 { "" } else { "s" });
+    let mut state = pill(ui, id, crate::icons::Icon::Globe, &label, false);
+    state.show_body_unindented(ui, |ui| {
+        ui.add_space(6.0);
+        egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0, BORDER)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (i, s) in sources.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{}", i + 1)).small().color(ACCENT_HOVER));
+                    ui.vertical(|ui| {
+                        if is_web_url(&s.url) {
+                            ui.hyperlink_to(crate::util::short(&s.title, 90), &s.url).on_hover_text(&s.url);
+                        } else {
+                            ui.label(&s.title);
+                        }
+                        ui.label(RichText::new(crate::webimg::host_of(&s.url)).small().color(DIM));
+                    });
+                });
+                if i + 1 < sources.len() {
+                    ui.add_space(4.0);
+                }
+            }
+        });
+    });
+    ui.add_space(8.0);
+}
+
+fn reasoning_block(ui: &mut egui::Ui, id: egui::Id, text: &str, live: bool) {
+    let label = if live { "Thinking…" } else { "Reasoning" };
+    let mut state = pill(ui, id, crate::icons::Icon::Spark, label, live);
+    if live {
+        ui.ctx().request_repaint();
     }
     state.show_body_unindented(ui, |ui| {
         ui.add_space(6.0);
