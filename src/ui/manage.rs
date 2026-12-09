@@ -186,6 +186,8 @@ impl App {
             .on_hover_text("Loads the model in the background so your first message doesn't wait. Uses memory while Marvin is open.");
         ui.checkbox(&mut self.settings.show_images, RichText::new("Load images from answers automatically").size(13.5))
             .on_hover_text("Off: you click to load each image. Loading contacts the website the image is hosted on.");
+        ui.checkbox(&mut self.settings.auto_compact, RichText::new("Compact long chats automatically").size(13.5))
+            .on_hover_text("When the context window is 80% full, older messages are summarised by the model. The originals stay in the chat file and can be restored.");
         ui.checkbox(&mut self.settings.auto_title, RichText::new("Generate chat titles with the model").size(13.5));
     }
 

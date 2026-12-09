@@ -27,7 +27,7 @@ Built for coding, technical work and web research. No account, no cloud: your ch
 | 🌐 **Web search** | Optional DuckDuckGo search with cited sources |
 | 🔌 **Connectors** | Local MCP servers give the model tools (files, fetch, git…) with Allow once / Always / Deny approval |
 | 🗂️ **Chat management** | Rename, pin, confirm-delete, search inside chats, model-generated titles, export/import |
-| 🎛️ **Generation** | Temperature, seed, context window, keep-alive; tokens, tok/s and a context-full warning |
+| 🎛️ **Generation** | Temperature, seed, context window, keep-alive; tokens, tok/s and a context-full warning, and chat compaction (`/compact`, optional auto-compact) |
 | 📦 **Model manager** | Download (with progress) and delete Ollama models in-app |
 | 🧾 **Memory** | Facts remembered across chats: `/remember <fact>` or ask the model |
 | 🔄 **Updates** | Signed in-app updates (Ed25519) |

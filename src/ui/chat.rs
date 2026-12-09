@@ -17,6 +17,8 @@ impl App {
         let avail = ui.available_width();
         let col = avail.min(780.0);
         let chat_id = self.chats[idx].id;
+        let compacting = self.compacting;
+        let (mut restore, mut compact) = (false, false);
         egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(streaming).show_viewport(ui, |ui, view| {
             ui.horizontal(|ui| {
                 ui.add_space(((avail - col) / 2.0).max(0.0));
@@ -36,6 +38,26 @@ impl App {
                                     continue;
                                 }
                             }
+                        }
+                        if m.archived {
+                            continue;
+                        }
+                        if m.summary {
+                            egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0, BORDER)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                egui::CollapsingHeader::new(RichText::new("Earlier messages were compacted into a summary").color(DIM))
+                                    .id_salt(("summary", idx, n))
+                                    .show(ui, |ui| {
+                                        ui.label(&m.content);
+                                        ui.add_space(4.0);
+                                        if ui.small_button("Restore original messages").clicked() {
+                                            restore = true;
+                                        }
+                                    });
+                            });
+                            ui.add_space(18.0);
+                            self.heights.insert((chat_id, n), (col, ui.cursor().top() - start));
+                            continue;
                         }
                         if m.role == "user" {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
@@ -128,6 +150,9 @@ impl App {
                                         };
                                         ui.data_mut(|d| d.insert_temp(key, msg));
                                     }
+                                    if is_last && !compacting && action_chip(ui, crate::icons::Icon::Download, "Compact chat").on_hover_text("Summarise older messages to free up context").clicked() {
+                                        compact = true;
+                                    }
                                     if let Some(msg) = ui.data(|d| d.get_temp::<String>(key)) {
                                         ui.label(RichText::new(msg).small().color(DIM));
                                     }
@@ -143,6 +168,12 @@ impl App {
                 });
             });
         });
+        if restore {
+            self.restore_compacted(idx);
+        }
+        if compact {
+            self.start_compact(ui.ctx());
+        }
     }
 }
 

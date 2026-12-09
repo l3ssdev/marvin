@@ -66,6 +66,8 @@ pub struct Settings {
     /// Model whose download was started but not finished, so it can be resumed.
     pub unfinished_pull: String,
     pub auto_title: bool,
+    /// Summarise older messages automatically when the context window is nearly full.
+    pub auto_compact: bool,
     pub memory_enabled: bool,
     pub memory: Vec<String>,
 }
@@ -90,6 +92,7 @@ impl Default for Settings {
             preload_model: true,
             unfinished_pull: String::new(),
             auto_title: true,
+            auto_compact: false,
             memory_enabled: true,
             memory: Vec::new(),
         }

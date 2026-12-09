@@ -26,6 +26,12 @@ pub struct Message {
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub stats: Stats,
+    /// Replaced by a summary: kept in the file but neither shown nor sent to the model.
+    #[serde(default)]
+    pub archived: bool,
+    /// Summary standing in for the archived messages before it.
+    #[serde(default)]
+    pub summary: bool,
 }
 
 impl Message {
@@ -123,6 +129,8 @@ pub enum Event {
     Title(u64, String, String),
     /// Discard what the current reply has streamed so far because the request is being retried.
     Reset,
+    /// (chat id, indices of the messages that were summarised, summary or error)
+    Compacted(u64, Vec<usize>, Result<String, String>),
     Done,
     Error(String),
 }
@@ -455,6 +463,25 @@ pub fn generate_title(host: &str, model: &str, user: &str, assistant: &str, para
     }
     let v: Value = resp.body_mut().read_json().ok()?;
     clean_title(v["message"]["content"].as_str()?)
+}
+
+/// Asks the model for a summary of `transcript` that can stand in for it in later requests.
+pub fn generate_summary(host: &str, model: &str, transcript: &str, params: &GenParams) -> Result<String, String> {
+    let mut body = json!({
+        "model": model,
+        "stream": false,
+        "think": false,
+        "messages": [
+            {"role": "system", "content": "Summarise this conversation so it can replace the original in a later request. Keep every fact, decision, name, number, file path, code snippet and open question that could matter later; drop pleasantries and repetition. Write compact notes, not a narrative. Reply with only the summary."},
+            {"role": "user", "content": transcript},
+        ],
+    });
+    params.apply(&mut body);
+    body["options"]["temperature"] = json!(0.2);
+    let mut resp = agent(Some(Duration::from_secs(600))).post(format!("{host}/api/chat")).send_json(&body).map_err(|e| e.to_string())?;
+    let v: Value = resp.body_mut().read_json().map_err(|e| e.to_string())?;
+    let s = v["message"]["content"].as_str().unwrap_or("").trim().to_string();
+    if s.is_empty() { Err("The model returned an empty summary.".into()) } else { Ok(s) }
 }
 
 pub fn clean_title(raw: &str) -> Option<String> {

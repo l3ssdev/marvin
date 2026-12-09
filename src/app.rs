@@ -66,6 +66,7 @@ pub struct App {
     conn_rx: Receiver<(String, Result<usize, String>)>,
     pub(crate) attachments: Vec<Attachment>,
     pub(crate) notice: String,
+    pub(crate) compacting: bool,
     pub(crate) pending_approval: Option<Approval>,
     pub(crate) confirm_delete: Option<u64>,
     pub(crate) renaming: Option<(u64, String)>,
@@ -125,6 +126,7 @@ impl App {
             confirm_delete: None,
             renaming: None,
             retitle: None,
+            compacting: false,
             pull: None,
             pull_name: String::new(),
             confirm_model: None,
@@ -237,7 +239,12 @@ impl App {
             };
             return;
         }
-        if (text.is_empty() && self.attachments.is_empty()) || self.streaming || self.chat_model().is_empty() {
+        if text == "/compact" {
+            self.input.clear();
+            self.start_compact(ctx);
+            return;
+        }
+        if (text.is_empty() && self.attachments.is_empty()) || self.streaming || self.compacting || self.chat_model().is_empty() {
             return;
         }
         let host = match self.host() {
@@ -268,8 +275,14 @@ impl App {
         chat.messages.push(Message { role: "assistant".into(), ..Default::default() });
         let history: Vec<_> = chat.messages[..chat.messages.len() - 1]
             .iter()
-            .filter(|m| m.role == "user" || !m.content.is_empty())
-            .map(Message::to_api)
+            .filter(|m| !m.archived && (m.role == "user" || !m.content.is_empty()))
+            .map(|m| {
+                if m.summary {
+                    json!({"role": "system", "content": format!("Summary of the earlier part of this conversation (older messages were compacted):\n{}", m.content)})
+                } else {
+                    m.to_api()
+                }
+            })
             .collect();
         self.chats.insert(0, chat);
         self.current = Some(0);
@@ -416,6 +429,72 @@ impl App {
             }
             emit(Event::Done);
         });
+    }
+
+    /// Replaces all but the latest few messages of the current chat with a model-written summary.
+    pub(crate) fn start_compact(&mut self, ctx: &egui::Context) {
+        const KEEP: usize = 4;
+        if self.streaming || self.compacting {
+            return;
+        }
+        let Some(chat) = self.current.and_then(|i| self.chats.get(i)) else { return };
+        let live: Vec<usize> = (0..chat.messages.len()).filter(|&i| !chat.messages[i].archived).collect();
+        let body: Vec<usize> = live.iter().copied().filter(|&i| !chat.messages[i].summary).collect();
+        if body.len() <= KEEP {
+            self.notice = "Nothing to compact yet.".into();
+            return;
+        }
+        let old = &live[..live.len() - KEEP];
+        let clip = |s: &str| s.chars().take(4000).collect::<String>();
+        let mut transcript = String::new();
+        for &i in old {
+            let m = &chat.messages[i];
+            let who = match (m.summary, m.role.as_str()) {
+                (true, _) => "Earlier summary",
+                (_, "user") => "User",
+                _ => "Assistant",
+            };
+            let files: Vec<&str> = m.attachments.iter().map(|a| a.name.as_str()).collect();
+            let files = if files.is_empty() { String::new() } else { format!(" [attached: {}]", files.join(", ")) };
+            transcript += &format!("{who}{files}: {}\n\n", clip(&m.content));
+        }
+        let Ok(host) = self.host() else { return };
+        let (id, model) = (chat.id, chat.model.clone());
+        if model.is_empty() {
+            return;
+        }
+        let old = old.to_vec();
+        let (params, tx, ctx) = (self.settings.gen_params(&model), self.tx.clone(), ctx.clone());
+        self.compacting = true;
+        self.notice = "Compacting chat…".into();
+        std::thread::spawn(move || {
+            let r = ollama::generate_summary(&host, &model, &transcript, &params);
+            let _ = tx.send(Event::Compacted(id, old, r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Brings back the original messages of a compacted chat and drops its summaries.
+    pub(crate) fn restore_compacted(&mut self, idx: usize) {
+        if let Some(c) = self.chats.get_mut(idx) {
+            c.messages.retain(|m| !m.summary);
+            for m in &mut c.messages {
+                m.archived = false;
+            }
+            self.heights.retain(|(id, _), _| *id != c.id);
+            save_chat(c);
+        }
+    }
+
+    fn maybe_auto_compact(&mut self, ctx: &egui::Context) {
+        if !self.settings.auto_compact {
+            return;
+        }
+        let limit = if self.settings.num_ctx > 0 { self.settings.num_ctx as u64 } else { 4096 };
+        let used = self.current.and_then(|i| self.chats.get(i)).and_then(|c| c.messages.last()).map_or(0, |m| m.stats.prompt_tokens + m.stats.eval_count);
+        if used * 100 >= limit * 80 {
+            self.start_compact(ctx);
+        }
     }
 
     fn start_title(&mut self, ctx: &egui::Context) {
@@ -588,6 +667,32 @@ impl App {
                     }
                     continue;
                 }
+                Event::Compacted(id, old, result) => {
+                    self.compacting = false;
+                    match result {
+                        Ok(text) => {
+                            if let Some(c) = self.chats.iter_mut().find(|c| c.id == id) {
+                                let at = old.last().map_or(0, |&i| i + 1).min(c.messages.len());
+                                for &i in &old {
+                                    if let Some(m) = c.messages.get_mut(i) {
+                                        m.archived = true;
+                                    }
+                                }
+                                c.messages.insert(at, Message { role: "assistant".into(), content: text.clone(), summary: true, ..Default::default() });
+                                // The old prompt size no longer applies; estimate from what is left.
+                                let left: usize = c.messages.iter().filter(|m| !m.archived).map(|m| m.content.len()).sum();
+                                if let Some(m) = c.messages.iter_mut().rev().find(|m| m.role == "assistant" && !m.summary && !m.stats.is_empty()) {
+                                    m.stats.prompt_tokens = (left / 4) as u64;
+                                }
+                                self.heights.retain(|(cid, _), _| *cid != id);
+                                save_chat(c);
+                                self.notice = format!("Compacted {} messages.", old.len());
+                            }
+                        }
+                        Err(e) => self.notice = format!("Could not compact: {e}"),
+                    }
+                    continue;
+                }
                 Event::Remember(fact) => {
                     if add_memory(&mut self.settings.memory, &fact) {
                         save_settings(&self.settings);
@@ -638,7 +743,7 @@ impl App {
                     start_title = true;
                     save_all = true;
                 }
-                Event::Title(..) | Event::Remember(_) | Event::Approval(_) => {}
+                Event::Title(..) | Event::Compacted(..) | Event::Remember(_) | Event::Approval(_) => {}
             }
         }
         if save_all {
@@ -648,6 +753,7 @@ impl App {
         }
         if start_title {
             self.start_title(ctx);
+            self.maybe_auto_compact(ctx);
         }
         if let Some(e) = take_save_error() {
             self.models_err = Some(e);
