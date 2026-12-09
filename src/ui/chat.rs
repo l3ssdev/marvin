@@ -13,16 +13,52 @@ impl App {
         let count = self.chats[idx].messages.len();
         let title = self.chats[idx].title.clone();
         let num_ctx = self.settings.num_ctx;
+        let show_images = self.settings.show_images;
         let avail = ui.available_width();
         let col = avail.min(780.0);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(streaming).show(ui, |ui| {
+        let chat_id = self.chats[idx].id;
+        let compacting = self.compacting;
+        let (mut restore, mut compact) = (false, false);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(streaming).show_viewport(ui, |ui, view| {
             ui.horizontal(|ui| {
                 ui.add_space(((avail - col) / 2.0).max(0.0));
                 ui.vertical(|ui| {
                     ui.set_width(col - 20.0);
                     ui.add_space(20.0);
+                    let top = ui.cursor().top();
                     for (n, m) in self.chats[idx].messages.iter().enumerate() {
                         let is_last = n + 1 == count;
+                        // Messages far off screen are skipped and replaced by their last measured height.
+                        let start = ui.cursor().top();
+                        if !is_last {
+                            if let Some(&(w, h)) = self.heights.get(&(chat_id, n)) {
+                                let y = start - top;
+                                if (w - col).abs() < 1.0 && (y + h < view.min.y - 1000.0 || y > view.max.y + 1000.0) {
+                                    ui.add_space(h);
+                                    continue;
+                                }
+                            }
+                        }
+                        if m.archived {
+                            continue;
+                        }
+                        if m.summary {
+                            egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0, BORDER)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                egui::CollapsingHeader::new(RichText::new("Earlier messages were compacted into a summary").color(DIM))
+                                    .id_salt(("summary", idx, n))
+                                    .show(ui, |ui| {
+                                        ui.label(&m.content);
+                                        ui.add_space(4.0);
+                                        if ui.small_button("Restore original messages").clicked() {
+                                            restore = true;
+                                        }
+                                    });
+                            });
+                            ui.add_space(18.0);
+                            self.heights.insert((chat_id, n), (col, ui.cursor().top() - start));
+                            continue;
+                        }
                         if m.role == "user" {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                                 egui::Frame::new()
@@ -42,9 +78,8 @@ impl App {
                             });
                         } else {
                             if !m.thinking.is_empty() {
-                                egui::CollapsingHeader::new(RichText::new("Reasoning").color(DIM)).id_salt(("think", idx, n)).show(ui, |ui| {
-                                    ui.label(RichText::new(&m.thinking).color(DIM).italics());
-                                });
+                                let live = streaming && is_last && m.content.is_empty();
+                                reasoning_block(ui, egui::Id::NULL.with(("think", idx, n)), m.thinking.trim_start().trim_start_matches("<think>").trim_start(), live);
                             }
                             if !m.sources.is_empty() {
                                 egui::CollapsingHeader::new(RichText::new(format!("{} sources", m.sources.len())).color(DIM))
@@ -87,7 +122,7 @@ impl App {
                                     ui.label(RichText::new(&status).color(DIM));
                                 });
                             }
-                            super::markdown::render(ui, &mut self.cache, &m.content, (idx, n));
+                            super::markdown::render(ui, &mut self.cache, &m.content, (idx, n), show_images);
                             if !m.error.is_empty() {
                                 ui.label(RichText::new(format!("Error: {}", m.error)).color(egui::Color32::from_rgb(230, 100, 100)));
                             }
@@ -108,12 +143,15 @@ impl App {
                             if !(streaming && is_last) && !m.content.is_empty() {
                                 let key = egui::Id::NULL.with(("saved", idx, n));
                                 ui.horizontal(|ui| {
-                                    if ui.small_button("Download .md").clicked() {
+                                    if action_chip(ui, crate::icons::Icon::Download, "Download .md").clicked() {
                                         let msg = match save_markdown(&title, &m.content) {
                                             Ok(p) => format!("Saved to {p}"),
                                             Err(e) => format!("Could not save: {e}"),
                                         };
                                         ui.data_mut(|d| d.insert_temp(key, msg));
+                                    }
+                                    if is_last && !compacting && action_chip(ui, crate::icons::Icon::Download, "Compact chat").on_hover_text("Summarise older messages to free up context").clicked() {
+                                        compact = true;
                                     }
                                     if let Some(msg) = ui.data(|d| d.get_temp::<String>(key)) {
                                         ui.label(RichText::new(msg).small().color(DIM));
@@ -122,6 +160,7 @@ impl App {
                             }
                         }
                         ui.add_space(18.0);
+                        self.heights.insert((chat_id, n), (col, ui.cursor().top() - start));
                     }
                     if scroll {
                         ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
@@ -129,5 +168,70 @@ impl App {
                 });
             });
         });
+        if restore {
+            self.restore_compacted(idx);
+        }
+        if compact {
+            self.start_compact(ui.ctx());
+        }
     }
+}
+
+/// Small ghost button with a drawn icon, for actions under an answer.
+fn action_chip(ui: &mut egui::Ui, icon: crate::icons::Icon, label: &str) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(12.5), DIM);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 40.0, 26.0), egui::Sense::click());
+    let col = if resp.hovered() { TEXT } else { DIM };
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(13), CARD_HOVER);
+    }
+    ui.painter().rect_stroke(rect, CornerRadius::same(13), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    crate::icons::draw_icon(ui.painter(), icon, rect.left_center() + egui::vec2(15.0, 0.0), col);
+    ui.painter().galley(egui::pos2(rect.left() + 28.0, rect.center().y - galley.size().y / 2.0), galley, col);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Collapsible "Reasoning" section: a pill header and the thoughts in a quote-style block.
+fn reasoning_block(ui: &mut egui::Ui, id: egui::Id, text: &str, live: bool) {
+    use crate::icons::{draw_icon, Icon};
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    let label = if live { "Thinking…" } else { "Reasoning" };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(13.0), DIM);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(galley.size().x + 62.0, 28.0), egui::Sense::click());
+    let open = state.openness(ui.ctx());
+    let col = if resp.hovered() { TEXT } else { DIM };
+    ui.painter().rect_filled(rect, CornerRadius::same(14), if resp.hovered() { CARD_HOVER } else { CARD });
+    ui.painter().rect_stroke(rect, CornerRadius::same(14), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+    draw_icon(ui.painter(), Icon::Spark, rect.left_center() + egui::vec2(18.0, 0.0), if live { ACCENT_HOVER } else { col });
+    ui.painter().galley(egui::pos2(rect.left() + 34.0, rect.center().y - galley.size().y / 2.0), galley, col);
+    let c = egui::pos2(rect.right() - 16.0, rect.center().y);
+    let dx = 4.5;
+    // Chevron points right when closed and down when open.
+    let pts = if open < 0.5 {
+        vec![c + egui::vec2(-2.0, -dx), c + egui::vec2(2.5, 0.0), c + egui::vec2(-2.0, dx)]
+    } else {
+        vec![c + egui::vec2(-dx, -2.0), c + egui::vec2(0.0, 2.5), c + egui::vec2(dx, -2.0)]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+    if live {
+        ui.ctx().request_repaint();
+    }
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        state.toggle(ui);
+    }
+    state.show_body_unindented(ui, |ui| {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            let bar = ui.available_rect_before_wrap();
+            ui.vertical(|ui| {
+                ui.add_space(2.0);
+                ui.label(RichText::new(text).size(13.5).color(DIM).italics());
+                ui.add_space(2.0);
+            });
+            let h = ui.min_rect().height();
+            ui.painter().line_segment([egui::pos2(bar.left() - 5.0, bar.top()), egui::pos2(bar.left() - 5.0, bar.top() + h)], Stroke::new(2.0, BORDER));
+        });
+    });
+    ui.add_space(6.0);
 }

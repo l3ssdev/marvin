@@ -26,6 +26,12 @@ pub struct Message {
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub stats: Stats,
+    /// Replaced by a summary: kept in the file but neither shown nor sent to the model.
+    #[serde(default)]
+    pub archived: bool,
+    /// Summary standing in for the archived messages before it.
+    #[serde(default)]
+    pub summary: bool,
 }
 
 impl Message {
@@ -121,6 +127,10 @@ pub enum Event {
     Remember(String),
     /// (chat id, title the chat had when generation started, generated title)
     Title(u64, String, String),
+    /// Discard what the current reply has streamed so far because the request is being retried.
+    Reset,
+    /// (chat id, indices of the messages that were summarised, summary or error)
+    Compacted(u64, Vec<usize>, Result<String, String>),
     Done,
     Error(String),
 }
@@ -132,6 +142,7 @@ pub struct GenParams {
     pub temperature: Option<f32>,
     pub seed: u32,
     pub keep_alive: String,
+    pub think: bool,
 }
 
 impl GenParams {
@@ -149,12 +160,24 @@ impl GenParams {
         if !o.is_empty() {
             body["options"] = Value::Object(o);
         }
+        // Reloading a large model takes many seconds, so keep it warm longer than Ollama's 5 minute default.
         let k = self.keep_alive.trim();
-        if !k.is_empty() {
-            // Ollama takes a number of seconds (negative = forever) or a duration string like "30m".
-            body["keep_alive"] = k.parse::<i64>().map(|n| json!(n)).unwrap_or_else(|_| json!(k));
-        }
+        let k = if k.is_empty() { DEFAULT_KEEP_ALIVE } else { k };
+        // Ollama takes a number of seconds (negative = forever) or a duration string like "30m".
+        body["keep_alive"] = k.parse::<i64>().map(|n| json!(n)).unwrap_or_else(|_| json!(k));
     }
+}
+
+const DEFAULT_KEEP_ALIVE: &str = "30m";
+
+/// Waits between retries when the server fails before replying (the model runner crashed or was evicted while loading).
+const RETRY_WAITS: [u64; 2] = [3, 10];
+
+/// Models that reason fast enough to think by default (mixture-of-experts with ~3B active parameters, gpt-oss).
+/// Other models, including dense qwen3.x, can think for minutes before the first visible word, so they start without.
+pub fn thinks_by_default(model: &str) -> bool {
+    let m = model.to_lowercase();
+    m.contains("gpt-oss") || (m.contains("qwen3") && m.contains("a3b"))
 }
 
 /// Upper bound for a streamed reply, so a misbehaving server cannot exhaust memory.
@@ -204,25 +227,40 @@ pub fn stream_chat(
         body["tools"] = json!(tools);
     }
     params.apply(&mut body);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .http_status_as_error(false)
-        .timeout_global(None)
-        .build()
-        .into();
-    let mut resp = match agent.post(format!("{host}/api/chat")).send_json(&body) {
-        Ok(r) => r,
-        Err(e) => {
-            out.error = Some(format!("Cannot reach Ollama at {host}: {e}"));
-            return out;
+    body["think"] = json!(params.think);
+    let agent = agent(None);
+    let url = format!("{host}/api/chat");
+    let mut retries = RETRY_WAITS.iter();
+    let resp = loop {
+        let mut resp = match agent.post(&url).send_json(&body) {
+            Ok(r) => r,
+            Err(e) => {
+                out.error = Some(format!("Cannot reach Ollama at {host}: {e}"));
+                return out;
+            }
+        };
+        if resp.status().is_success() {
+            break resp;
         }
-    };
-    if !resp.status().is_success() {
         let text = resp.body_mut().read_to_string().unwrap_or_default();
         let msg = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["error"].as_str().map(String::from));
+        if resp.status().as_u16() == 400 && msg.as_deref().is_some_and(|m| m.contains("think")) && body.get("think").is_some() {
+            // The model has no thinking mode, so ask again without the option.
+            body.as_object_mut().map(|o| o.remove("think"));
+            continue;
+        }
+        if resp.status().is_server_error() {
+            if let Some(wait) = retries.next() {
+                if !sleep_unless_stopped(Duration::from_secs(*wait), stop) {
+                    continue;
+                }
+                out.stopped = true;
+                return out;
+            }
+        }
         out.error = Some(msg.unwrap_or_else(|| format!("Ollama returned {}", resp.status())));
         return out;
-    }
+    };
     out.stopped = each_json(resp, stop, |v| {
         if let Some(err) = v["error"].as_str() {
             out.error = Some(err.to_string());
@@ -258,6 +296,18 @@ pub fn stream_chat(
     out
 }
 
+
+/// Sleeps in short slices; returns true if `stop` was raised meanwhile.
+fn sleep_unless_stopped(total: Duration, stop: &AtomicBool) -> bool {
+    let end = std::time::Instant::now() + total;
+    while std::time::Instant::now() < end {
+        if stop.load(Ordering::Relaxed) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    stop.load(Ordering::Relaxed)
+}
 
 /// Reads newline-delimited JSON on a helper thread so `stop` is honoured even when the
 /// server goes quiet. `f` returns false to end the stream. Returns true if stopped by the user.
@@ -327,11 +377,25 @@ pub fn unload_model(host: &str, name: &str) {
 }
 
 /// Unloads every loaded model except `keep`, so only one large model sits in RAM/VRAM.
-pub fn unload_others(host: &str, keep: &str, mut on_unload: impl FnMut(&str)) {
-    for m in loaded_models(host).into_iter().filter(|m| !same_model(m, keep)) {
-        on_unload(&m);
-        unload_model(host, &m);
+/// Returns whether `keep` is already loaded (otherwise the next request must load it first).
+pub fn unload_others(host: &str, keep: &str, mut on_unload: impl FnMut(&str)) -> bool {
+    let mut keep_loaded = false;
+    for m in loaded_models(host) {
+        if same_model(&m, keep) {
+            keep_loaded = true;
+        } else {
+            on_unload(&m);
+            unload_model(host, &m);
+        }
     }
+    keep_loaded
+}
+
+/// Loads a model into memory without generating anything, using the same options as a chat so Ollama doesn't reload it later.
+pub fn preload(host: &str, model: &str, params: &GenParams) {
+    let mut body = json!({"model": model, "stream": false});
+    params.apply(&mut body);
+    let _ = agent(Some(Duration::from_secs(300))).post(format!("{host}/api/generate")).send_json(body);
 }
 
 pub enum PullEvent {
@@ -349,7 +413,7 @@ pub fn pull_model(host: &str, name: &str, stop: &AtomicBool, emit: impl Fn(PullE
     if !resp.status().is_success() {
         return emit(PullEvent::Error(error_text(&mut resp)));
     }
-    let mut failed = false;
+    let (mut failed, mut finished) = (false, false);
     let stopped = each_json(resp, stop, |v| {
         if let Some(e) = v["error"].as_str() {
             emit(PullEvent::Error(e.to_string()));
@@ -357,13 +421,16 @@ pub fn pull_model(host: &str, name: &str, stop: &AtomicBool, emit: impl Fn(PullE
             return false;
         }
         let status = v["status"].as_str().unwrap_or("").to_string();
+        finished = status == "success";
         emit(PullEvent::Progress { status, done: v["completed"].as_u64().unwrap_or(0), total: v["total"].as_u64().unwrap_or(0) });
         true
     });
     if stopped {
         emit(PullEvent::Error("Download cancelled".into()));
-    } else if !failed {
+    } else if finished {
         emit(PullEvent::Done);
+    } else if !failed {
+        emit(PullEvent::Error("Download interrupted".into()));
     }
 }
 
@@ -396,6 +463,25 @@ pub fn generate_title(host: &str, model: &str, user: &str, assistant: &str, para
     }
     let v: Value = resp.body_mut().read_json().ok()?;
     clean_title(v["message"]["content"].as_str()?)
+}
+
+/// Asks the model for a summary of `transcript` that can stand in for it in later requests.
+pub fn generate_summary(host: &str, model: &str, transcript: &str, params: &GenParams) -> Result<String, String> {
+    let mut body = json!({
+        "model": model,
+        "stream": false,
+        "think": false,
+        "messages": [
+            {"role": "system", "content": "Summarise this conversation so it can replace the original in a later request. Keep every fact, decision, name, number, file path, code snippet and open question that could matter later; drop pleasantries and repetition. Write compact notes, not a narrative. Reply with only the summary."},
+            {"role": "user", "content": transcript},
+        ],
+    });
+    params.apply(&mut body);
+    body["options"]["temperature"] = json!(0.2);
+    let mut resp = agent(Some(Duration::from_secs(600))).post(format!("{host}/api/chat")).send_json(&body).map_err(|e| e.to_string())?;
+    let v: Value = resp.body_mut().read_json().map_err(|e| e.to_string())?;
+    let s = v["message"]["content"].as_str().unwrap_or("").trim().to_string();
+    if s.is_empty() { Err("The model returned an empty summary.".into()) } else { Ok(s) }
 }
 
 pub fn clean_title(raw: &str) -> Option<String> {
@@ -439,7 +525,7 @@ mod tests {
     #[test]
     fn gen_params_map_to_options() {
         let mut b = json!({});
-        GenParams { num_ctx: 8192, temperature: Some(0.5), seed: 7, keep_alive: "30m".into() }.apply(&mut b);
+        GenParams { num_ctx: 8192, temperature: Some(0.5), seed: 7, keep_alive: "30m".into(), think: false }.apply(&mut b);
         assert_eq!(b["options"]["num_ctx"], 8192);
         assert_eq!(b["options"]["seed"], 7);
         assert_eq!(b["keep_alive"], "30m");
@@ -447,6 +533,17 @@ mod tests {
         GenParams { keep_alive: "-1".into(), ..Default::default() }.apply(&mut b);
         assert_eq!(b["keep_alive"], -1);
         assert!(b.get("options").is_none());
+        let mut b = json!({});
+        GenParams::default().apply(&mut b);
+        assert_eq!(b["keep_alive"], "30m");
+    }
+
+    #[test]
+    fn thinking_default_by_model() {
+        assert!(thinks_by_default("qwen3.6:35b-a3b"));
+        assert!(thinks_by_default("gpt-oss:20b"));
+        assert!(!thinks_by_default("qwen3.6:27b"));
+        assert!(!thinks_by_default("llama3.1:8b"));
     }
 
     /// Serves one HTTP response (closed by the server) made of `lines`, then waits `stall` before closing.

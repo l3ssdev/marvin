@@ -21,13 +21,13 @@ Built for coding, technical work and web research. No account, no cloud: your ch
 
 | | |
 |---|---|
-| 💬 **Chat** | Streaming replies with any local model, collapsible reasoning, rich Markdown with tables and highlighted, copyable code |
+| 💬 **Chat** | Streaming replies with any local model, collapsible reasoning, styled tables, images (loaded automatically, or click-to-load via Settings) and highlighted, copyable code |
 | 🧠 **Per-chat models** | Pick a model per chat; Marvin unloads the previous one first so your RAM/VRAM isn't doubled |
 | 📎 **Attachments** | Images (vision models), PDFs and text/code files via the **+** menu or drag and drop |
 | 🌐 **Web search** | Optional DuckDuckGo search with cited sources |
 | 🔌 **Connectors** | Local MCP servers give the model tools (files, fetch, git…) with Allow once / Always / Deny approval |
 | 🗂️ **Chat management** | Rename, pin, confirm-delete, search inside chats, model-generated titles, export/import |
-| 🎛️ **Generation** | Temperature, seed, context window, keep-alive; tokens, tok/s and a context-full warning |
+| 🎛️ **Generation** | Temperature, seed, context window, keep-alive; tokens, tok/s and a context-full warning, and chat compaction (`/compact`, optional auto-compact) |
 | 📦 **Model manager** | Download (with progress) and delete Ollama models in-app |
 | 🧾 **Memory** | Facts remembered across chats: `/remember <fact>` or ask the model |
 | 🔄 **Updates** | Signed in-app updates (Ed25519) |

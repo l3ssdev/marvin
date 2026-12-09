@@ -48,6 +48,10 @@ pub struct App {
     pub(crate) tx: Sender<Event>,
     pub(crate) streaming: bool,
     pub(crate) last_autosave: std::time::Instant,
+    /// Model last preloaded and when, so it is only warmed again after a switch or a long idle.
+    /// Last measured height of each rendered message, keyed by (chat id, index), with the column width it was measured at.
+    pub(crate) heights: std::collections::HashMap<(u64, usize), (f32, f32)>,
+    pub(crate) warmed: Option<(String, std::time::Instant)>,
     pub(crate) status: String,
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) show_settings: bool,
@@ -62,6 +66,8 @@ pub struct App {
     conn_rx: Receiver<(String, Result<usize, String>)>,
     pub(crate) attachments: Vec<Attachment>,
     pub(crate) notice: String,
+    pub(crate) compacting: bool,
+    pub(crate) slash_sel: usize,
     pub(crate) pending_approval: Option<Approval>,
     pub(crate) confirm_delete: Option<u64>,
     pub(crate) renaming: Option<(u64, String)>,
@@ -101,6 +107,8 @@ impl App {
             tx,
             streaming: false,
             last_autosave: std::time::Instant::now(),
+            warmed: None,
+            heights: std::collections::HashMap::new(),
             status: String::new(),
             stop: Arc::new(AtomicBool::new(false)),
             show_settings: false,
@@ -119,6 +127,8 @@ impl App {
             confirm_delete: None,
             renaming: None,
             retitle: None,
+            compacting: false,
+            slash_sel: 0,
             pull: None,
             pull_name: String::new(),
             confirm_model: None,
@@ -164,7 +174,32 @@ impl App {
     }
 
     fn host(&self) -> Result<String, String> {
-        net::validate_host(&self.settings.host, self.settings.allow_remote_host)
+        // On Windows "localhost" may resolve to ::1 first, which Ollama doesn't listen on, stalling every connection.
+        net::validate_host(&self.settings.host, self.settings.allow_remote_host).map(|h| net::prefer_ipv4_loopback(&h))
+    }
+
+    /// Loads the open chat's model in the background: after a start, a chat or model switch, or when typing after a long idle.
+    fn maybe_preload(&mut self) {
+        const IDLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+        if !self.settings.preload_model || self.streaming || self.models.is_empty() {
+            return;
+        }
+        let model = self.chat_model();
+        let due = match &self.warmed {
+            Some((m, at)) => m != &model || (!self.input.trim().is_empty() && at.elapsed() > IDLE),
+            None => true,
+        };
+        if model.is_empty() || !due {
+            return;
+        }
+        let Ok(host) = self.host() else { return };
+        self.warmed = Some((model.clone(), std::time::Instant::now()));
+        let params = self.settings.gen_params(&model);
+        std::thread::spawn(move || {
+            if !ollama::unload_others(&host, &model, |_| {}) {
+                ollama::preload(&host, &model, &params);
+            }
+        });
     }
 
     pub(crate) fn refresh_models(&mut self) {
@@ -206,7 +241,12 @@ impl App {
             };
             return;
         }
-        if (text.is_empty() && self.attachments.is_empty()) || self.streaming || self.chat_model().is_empty() {
+        if text == "/compact" {
+            self.input.clear();
+            self.start_compact(ctx);
+            return;
+        }
+        if (text.is_empty() && self.attachments.is_empty()) || self.streaming || self.compacting || self.chat_model().is_empty() {
             return;
         }
         let host = match self.host() {
@@ -219,6 +259,7 @@ impl App {
         self.input.clear();
         self.notice.clear();
         let attachments = std::mem::take(&mut self.attachments);
+        let attachments_empty = attachments.is_empty();
         let model = self.chat_model();
         let mut chat = match self.current {
             Some(i) => self.chats.remove(i),
@@ -236,37 +277,65 @@ impl App {
         chat.messages.push(Message { role: "assistant".into(), ..Default::default() });
         let history: Vec<_> = chat.messages[..chat.messages.len() - 1]
             .iter()
-            .filter(|m| m.role == "user" || !m.content.is_empty())
-            .map(Message::to_api)
+            .filter(|m| !m.archived && (m.role == "user" || !m.content.is_empty()))
+            .map(|m| {
+                if m.summary {
+                    json!({"role": "system", "content": format!("Summary of the earlier part of this conversation (older messages were compacted):\n{}", m.content)})
+                } else {
+                    m.to_api()
+                }
+            })
             .collect();
         self.chats.insert(0, chat);
         self.current = Some(0);
 
         self.streaming = true;
+        self.warmed = Some((model.clone(), std::time::Instant::now()));
         self.scroll_bottom = true;
         self.stop = Arc::new(AtomicBool::new(false));
         let (tx, ctx, stop) = (self.tx.clone(), ctx.clone(), self.stop.clone());
         let connectors = self.settings.connectors.clone();
-        let params = self.settings.gen_params();
+        let smalltalk = attachments_empty && search::is_smalltalk(&text);
+        let mut params = self.settings.gen_params(&model);
+        if smalltalk {
+            params.think = false;
+        }
         let memory_on = self.settings.memory_enabled;
-        let (web, sys) = (self.settings.web_search, self.settings.full_system_prompt());
+        let (web, sys) = (self.settings.web_search && !smalltalk, self.settings.full_system_prompt());
         std::thread::spawn(move || {
             let emit = |e: Event| {
                 let _ = tx.send(e);
                 ctx.request_repaint();
             };
-            // Free memory held by models other chats used before loading this chat's model.
-            ollama::unload_others(&host, &model, |m| emit(Event::Status(format!("Unloading {m}…"))));
-            let mut msgs = vec![json!({"role": "system", "content": sys})];
-            msgs.extend(history);
-            if web && !text.is_empty() {
+            // Plain picture requests need no model at all: show the pictures right away.
+            let image_subject = if web { search::image_subject(&text) } else { None };
+            if let Some(subject) = &image_subject {
+                emit(Event::Status(format!("Looking for pictures of “{subject}”…")));
+                match search::images(subject, 4) {
+                    Ok(pics) if !pics.is_empty() => {
+                        emit(Event::Token(search::pics_markdown(&pics)));
+                        return emit(Event::Done);
+                    }
+                    Ok(_) => emit(Event::Status("No pictures found.".into())),
+                    Err(e) => emit(Event::Status(format!("Picture search failed: {e}"))),
+                }
+            }
+            // Search while the model loads instead of one after the other.
+            let search_job = (web && !text.is_empty() && image_subject.is_none()).then(|| {
                 // Short follow-ups ("why?") are meaningless alone, so prepend the previous question.
                 let query = match &prior_user {
                     Some(p) if text.split_whitespace().count() < 4 => format!("{p} {text}"),
                     _ => text.clone(),
                 };
                 emit(Event::Status(format!("Searching the web for “{query}”…")));
-                match search::search(&query, 6) {
+                std::thread::spawn(move || search::search(&query, 6))
+            });
+            // Free memory held by models other chats used before loading this chat's model.
+            let was_loaded = ollama::unload_others(&host, &model, |m| emit(Event::Status(format!("Unloading {m}…"))));
+            let mut msgs = vec![json!({"role": "system", "content": sys})];
+            msgs.extend(history);
+            if let Some(job) = search_job {
+                match job.join().unwrap_or_else(|_| Err("search crashed".into())) {
                     Ok(hits) if !hits.is_empty() => {
                         let n = msgs.len();
                         msgs.insert(n - 1, json!({"role": "system", "content": search::to_context(&hits)}));
@@ -278,18 +347,21 @@ impl App {
             }
             let mut toolbox = mcp::Toolbox::start(&connectors, |w| emit(Event::Status(w)));
             let mut approved: std::collections::HashSet<String> = connectors.iter().filter(|c| c.auto_approve).map(|c| c.name.clone()).collect();
-            let mut tools = toolbox.ollama_tools();
-            if memory_on {
+            let mut tools = if smalltalk { Vec::new() } else { toolbox.ollama_tools() };
+            if memory_on && !smalltalk {
                 tools.push(remember_tool());
             }
             const MAX_ROUNDS: usize = 8;
             for round in 0..MAX_ROUNDS {
-                emit(Event::Status("Thinking…".into()));
+                let waiting = if round == 0 && !was_loaded { format!("Loading {model}…") } else { "Thinking…".into() };
+                emit(Event::Status(waiting));
                 let mut r = ollama::stream_chat(&host, &model, &msgs, &tools, &params, &stop, &emit);
                 if let Some(e) = &r.error {
-                    if !tools.is_empty() && e.contains("support tools") {
+                    // "invalid character" is Ollama failing to parse a malformed tool call the model wrote
+                    if !tools.is_empty() && (e.contains("support tools") || e.contains("invalid character") || e.to_lowercase().contains("json")) {
                         emit(Event::Status("This model can't use connectors or memory tools; answering without them.".into()));
                         tools.clear();
+                        emit(Event::Reset);
                         r = ollama::stream_chat(&host, &model, &msgs, &tools, &params, &stop, &emit);
                     }
                 }
@@ -361,6 +433,72 @@ impl App {
         });
     }
 
+    /// Replaces all but the latest few messages of the current chat with a model-written summary.
+    pub(crate) fn start_compact(&mut self, ctx: &egui::Context) {
+        const KEEP: usize = 4;
+        if self.streaming || self.compacting {
+            return;
+        }
+        let Some(chat) = self.current.and_then(|i| self.chats.get(i)) else { return };
+        let live: Vec<usize> = (0..chat.messages.len()).filter(|&i| !chat.messages[i].archived).collect();
+        let body: Vec<usize> = live.iter().copied().filter(|&i| !chat.messages[i].summary).collect();
+        if body.len() <= KEEP {
+            self.notice = "Nothing to compact yet.".into();
+            return;
+        }
+        let old = &live[..live.len() - KEEP];
+        let clip = |s: &str| s.chars().take(4000).collect::<String>();
+        let mut transcript = String::new();
+        for &i in old {
+            let m = &chat.messages[i];
+            let who = match (m.summary, m.role.as_str()) {
+                (true, _) => "Earlier summary",
+                (_, "user") => "User",
+                _ => "Assistant",
+            };
+            let files: Vec<&str> = m.attachments.iter().map(|a| a.name.as_str()).collect();
+            let files = if files.is_empty() { String::new() } else { format!(" [attached: {}]", files.join(", ")) };
+            transcript += &format!("{who}{files}: {}\n\n", clip(&m.content));
+        }
+        let Ok(host) = self.host() else { return };
+        let (id, model) = (chat.id, chat.model.clone());
+        if model.is_empty() {
+            return;
+        }
+        let old = old.to_vec();
+        let (params, tx, ctx) = (self.settings.gen_params(&model), self.tx.clone(), ctx.clone());
+        self.compacting = true;
+        self.notice = "Compacting chat…".into();
+        std::thread::spawn(move || {
+            let r = ollama::generate_summary(&host, &model, &transcript, &params);
+            let _ = tx.send(Event::Compacted(id, old, r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Brings back the original messages of a compacted chat and drops its summaries.
+    pub(crate) fn restore_compacted(&mut self, idx: usize) {
+        if let Some(c) = self.chats.get_mut(idx) {
+            c.messages.retain(|m| !m.summary);
+            for m in &mut c.messages {
+                m.archived = false;
+            }
+            self.heights.retain(|(id, _), _| *id != c.id);
+            save_chat(c);
+        }
+    }
+
+    fn maybe_auto_compact(&mut self, ctx: &egui::Context) {
+        if !self.settings.auto_compact {
+            return;
+        }
+        let limit = if self.settings.num_ctx > 0 { self.settings.num_ctx as u64 } else { 4096 };
+        let used = self.current.and_then(|i| self.chats.get(i)).and_then(|c| c.messages.last()).map_or(0, |m| m.stats.prompt_tokens + m.stats.eval_count);
+        if used * 100 >= limit * 80 {
+            self.start_compact(ctx);
+        }
+    }
+
     fn start_title(&mut self, ctx: &egui::Context) {
         let Some((id, old)) = self.retitle.take() else { return };
         if !self.settings.auto_title {
@@ -374,7 +512,7 @@ impl App {
         if assistant.is_empty() || model.is_empty() {
             return;
         }
-        let (params, tx, ctx) = ( self.settings.gen_params(), self.tx.clone(), ctx.clone());
+        let (params, tx, ctx) = (self.settings.gen_params(&model), self.tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             if let Some(t) = ollama::generate_title(&host, &model, &user, &assistant, &params) {
                 let _ = tx.send(Event::Title(id, old, t));
@@ -398,6 +536,8 @@ impl App {
         let cancel = Arc::new(AtomicBool::new(false));
         self.pull = Some(PullState { name: name.clone(), status: "Starting…".into(), done: 0, total: 0, cancel: cancel.clone() });
         self.model_msg = None;
+        self.settings.unfinished_pull = name.clone();
+        save_settings(&self.settings);
         let (tx, ctx) = (self.model_tx.clone(), ctx.clone());
         std::thread::spawn(move || {
             ollama::pull_model(&host, &name, &cancel, |e| {
@@ -505,6 +645,8 @@ impl App {
                     let name = self.pull.take().map(|p| p.name).unwrap_or_default();
                     self.model_msg = Some(Ok(format!("Downloaded {name}")));
                     self.pull_name.clear();
+                    self.settings.unfinished_pull.clear();
+                    save_settings(&self.settings);
                     self.refresh_models();
                 }
                 ModelMsg::Pull(PullEvent::Error(e)) => {
@@ -524,6 +666,32 @@ impl App {
                     if let Some(c) = self.chats.iter_mut().find(|c| c.id == id && c.title == old) {
                         c.title = new;
                         save_chat(c);
+                    }
+                    continue;
+                }
+                Event::Compacted(id, old, result) => {
+                    self.compacting = false;
+                    match result {
+                        Ok(text) => {
+                            if let Some(c) = self.chats.iter_mut().find(|c| c.id == id) {
+                                let at = old.last().map_or(0, |&i| i + 1).min(c.messages.len());
+                                for &i in &old {
+                                    if let Some(m) = c.messages.get_mut(i) {
+                                        m.archived = true;
+                                    }
+                                }
+                                c.messages.insert(at, Message { role: "assistant".into(), content: text.clone(), summary: true, ..Default::default() });
+                                // The old prompt size no longer applies; estimate from what is left.
+                                let left: usize = c.messages.iter().filter(|m| !m.archived).map(|m| m.content.len()).sum();
+                                if let Some(m) = c.messages.iter_mut().rev().find(|m| m.role == "assistant" && !m.summary && !m.stats.is_empty()) {
+                                    m.stats.prompt_tokens = (left / 4) as u64;
+                                }
+                                self.heights.retain(|(cid, _), _| *cid != id);
+                                save_chat(c);
+                                self.notice = format!("Compacted {} messages.", old.len());
+                            }
+                        }
+                        Err(e) => self.notice = format!("Could not compact: {e}"),
                     }
                     continue;
                 }
@@ -550,7 +718,14 @@ impl App {
                     last.content += &t;
                     self.status.clear();
                 }
-                Event::Thinking(t) => last.thinking += &t,
+                Event::Thinking(t) => {
+                    last.thinking += &t;
+                    self.status = "Thinking…".into();
+                }
+                Event::Reset => {
+                    last.content.clear();
+                    last.thinking.clear();
+                }
                 Event::Status(s) => self.status = s,
                 Event::Sources(s) => last.sources = s,
                 Event::Tool(t) => last.tool_calls.push(t),
@@ -570,7 +745,7 @@ impl App {
                     start_title = true;
                     save_all = true;
                 }
-                Event::Title(..) | Event::Remember(_) | Event::Approval(_) => {}
+                Event::Title(..) | Event::Compacted(..) | Event::Remember(_) | Event::Approval(_) => {}
             }
         }
         if save_all {
@@ -580,6 +755,7 @@ impl App {
         }
         if start_title {
             self.start_title(ctx);
+            self.maybe_auto_compact(ctx);
         }
         if let Some(e) = take_save_error() {
             self.models_err = Some(e);
@@ -595,6 +771,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
+        self.maybe_preload();
         if self.streaming || matches!(self.update, UpdateState::Installing | UpdateState::Checking) {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }

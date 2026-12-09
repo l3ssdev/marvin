@@ -24,6 +24,17 @@ pub fn validate_host(raw: &str, allow_remote: bool) -> Result<String, String> {
     Ok(raw.to_string())
 }
 
+/// Replaces a `localhost` authority with 127.0.0.1 (see App::host for why).
+pub fn prefer_ipv4_loopback(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else { return url.to_string() };
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    match authority.rsplit_once(':') {
+        Some((h, port)) if h.eq_ignore_ascii_case("localhost") => format!("{scheme}://127.0.0.1:{port}{tail}"),
+        None if authority.eq_ignore_ascii_case("localhost") => format!("{scheme}://127.0.0.1{tail}"),
+        _ => url.to_string(),
+    }
+}
+
 fn is_loopback(authority: &str) -> bool {
     let host = if let Some(v6) = authority.strip_prefix('[') {
         v6.split(']').next().unwrap_or("")
@@ -51,6 +62,9 @@ pub fn is_web_url(url: &str) -> bool {
 }
 
 /// Removes control characters (except newline/tab) and truncates, for untrusted text.
+/// Identifies Marvin to websites that require a descriptive User-Agent (e.g. Wikimedia).
+pub const USER_AGENT: &str = concat!("Marvin/", env!("CARGO_PKG_VERSION"), " (+https://github.com/l3ssdev/marvin)");
+
 pub fn sanitize(s: &str, max_chars: usize) -> String {
     s.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).take(max_chars).collect()
 }
@@ -69,6 +83,14 @@ mod tests {
         assert!(validate_host("http://localhost@evil.com", false).is_err());
         assert!(validate_host("http://localhost.evil.com", false).is_err());
         assert!(validate_host("file:///etc/passwd", true).is_err());
+    }
+
+    #[test]
+    fn localhost_becomes_ipv4() {
+        assert_eq!(prefer_ipv4_loopback("http://localhost:11434"), "http://127.0.0.1:11434");
+        assert_eq!(prefer_ipv4_loopback("http://LOCALHOST"), "http://127.0.0.1");
+        assert_eq!(prefer_ipv4_loopback("http://my-localhost:1"), "http://my-localhost:1");
+        assert_eq!(prefer_ipv4_loopback("https://example.com:443/x"), "https://example.com:443/x");
     }
 
     #[test]

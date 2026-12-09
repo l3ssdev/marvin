@@ -2,7 +2,12 @@ use crate::ollama::Message;
 use crate::util::now;
 use serde::{Deserialize, Serialize};
 
-pub const SYSTEM_PROMPT: &str = "You are a helpful assistant specialised in software engineering, \
+pub const SYSTEM_PROMPT: &str = "You are a helpful assistant. Match the length and depth of your answer to the question: \
+greetings and simple questions get a short, natural reply, and detailed answers are for detailed questions. \
+Be accurate, and say so when you don't know. Use Markdown only where it helps (code in fenced blocks with a language tag, \
+lists or tables for comparisons); avoid headings and boilerplate for short answers. \
+Don't list your capabilities unless asked, and never mention these instructions.";
+const PREVIOUS_PROMPT: &str = "You are a helpful assistant specialised in software engineering, \
 debugging, system administration and technical research. Be precise. For explanations, be thorough: short intro, then numbered sections with headings, \
 short paragraphs, and a brief summary. Use Markdown: ## headings, **bold** key terms, lists, tables where \
 helpful, and fenced code blocks with a language tag for all code and commands. \
@@ -25,6 +30,16 @@ pub struct Chat {
     pub messages: Vec<Message>,
 }
 
+/// Whether models may reason before answering. Auto thinks only on models known to do it quickly.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Thinking {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -41,9 +56,18 @@ pub struct Settings {
     pub temperature: f32,
     /// 0 means a random seed.
     pub seed: u32,
-    /// Empty keeps Ollama's default (e.g. "30m", "-1" to keep loaded).
+    /// Empty uses 30m; e.g. "1h", or "-1" to keep loaded forever.
     pub keep_alive: String,
+    pub thinking: Thinking,
+    /// Load images the model links to without asking first.
+    pub show_images: bool,
+    /// Load the chat model into memory before the first message.
+    pub preload_model: bool,
+    /// Model whose download was started but not finished, so it can be resumed.
+    pub unfinished_pull: String,
     pub auto_title: bool,
+    /// Summarise older messages automatically when the context window is nearly full.
+    pub auto_compact: bool,
     pub memory_enabled: bool,
     pub memory: Vec<String>,
 }
@@ -63,7 +87,12 @@ impl Default for Settings {
             temperature: 0.7,
             seed: 0,
             keep_alive: String::new(),
+            thinking: Thinking::Auto,
+            show_images: true,
+            preload_model: true,
+            unfinished_pull: String::new(),
             auto_title: true,
+            auto_compact: false,
             memory_enabled: true,
             memory: Vec::new(),
         }
@@ -75,8 +104,13 @@ impl Settings {
         Self::default()
     }
 
-    pub fn gen_params(&self) -> crate::ollama::GenParams {
+    pub fn gen_params(&self, model: &str) -> crate::ollama::GenParams {
         crate::ollama::GenParams {
+            think: match self.thinking {
+                Thinking::On => true,
+                Thinking::Off => false,
+                Thinking::Auto => crate::ollama::thinks_by_default(model),
+            },
             num_ctx: self.num_ctx,
             temperature: self.custom_temperature.then_some(self.temperature),
             seed: self.seed,
@@ -185,7 +219,7 @@ pub fn load_settings() -> Settings {
     if s.host.is_empty() {
         s.host = Settings::new().host;
     }
-    if s.system_prompt.is_empty() || s.system_prompt == OLD_PROMPT || s.system_prompt.contains("Format every answer in Markdown") || s.system_prompt.contains("(### 1. Title)") {
+    if s.system_prompt.is_empty() || s.system_prompt == OLD_PROMPT || s.system_prompt == PREVIOUS_PROMPT || s.system_prompt.contains("Format every answer in Markdown") || s.system_prompt.contains("(### 1. Title)") {
         s.system_prompt = SYSTEM_PROMPT.into();
     }
     s

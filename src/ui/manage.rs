@@ -9,6 +9,33 @@ fn gb(bytes: u64) -> String {
     format!("{:.2} GB", bytes as f64 / 1e9)
 }
 
+/// A slim rounded progress bar with the percentage to its right; `frac` None shows an animated indeterminate bar.
+fn progress_bar(ui: &mut egui::Ui, frac: Option<f32>) {
+    ui.horizontal(|ui| {
+        let label_w = 44.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2((ui.available_width() - label_w).max(40.0), 8.0), egui::Sense::hover());
+        let r = egui::CornerRadius::same(4);
+        ui.painter().rect_filled(rect, r, INPUT);
+        ui.painter().rect_stroke(rect, r, egui::Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+        let text = match frac {
+            Some(f) => {
+                let w = (rect.width() * f.clamp(0.0, 1.0)).max(if f > 0.0 { 8.0 } else { 0.0 });
+                ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(w, rect.height())), r, ACCENT);
+                format!("{:.0}%", f * 100.0)
+            }
+            None => {
+                let t = ui.input(|i| i.time) as f32;
+                let w = rect.width() * 0.25;
+                let x = rect.min.x + (rect.width() - w) * ((t * 0.8).sin() * 0.5 + 0.5);
+                ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(x, rect.min.y), egui::vec2(w, rect.height())), r, ACCENT);
+                ui.ctx().request_repaint();
+                String::new()
+            }
+        };
+        ui.label(RichText::new(text).size(12.5).color(DIM));
+    });
+}
+
 fn message(ui: &mut egui::Ui, m: &Option<Result<String, String>>) {
     match m {
         Some(Ok(t)) => ui.label(RichText::new(t).size(12.5).color(ACCENT_HOVER)),
@@ -23,15 +50,33 @@ impl App {
             ui.set_width(ui.available_width() - 12.0);
             section(ui, "Download a model", "Any name from the Ollama library, e.g. llama3.2:3b or qwen2.5-coder:7b.");
             if let Some(p) = &self.pull {
-                let frac = if p.total > 0 { p.done as f32 / p.total as f32 } else { 0.0 };
-                let detail = if p.total > 0 { format!("{} · {} / {}", p.status, gb(p.done), gb(p.total)) } else { p.status.clone() };
+                let frac = (p.total > 0).then(|| p.done as f32 / p.total as f32);
+                let status = if p.status.starts_with("pulling ") && !p.status.contains("manifest") { "Downloading" } else { p.status.as_str() };
+                let detail = if p.total > 0 { format!("{status} · {} / {}", gb(p.done), gb(p.total)) } else { status.to_string() };
                 ui.label(RichText::new(format!("Pulling {}", p.name)).size(14.0).color(TEXT));
-                ui.add(egui::ProgressBar::new(frac).show_percentage().animate(p.total == 0));
+                ui.add_space(4.0);
+                progress_bar(ui, frac);
                 ui.label(RichText::new(detail).size(12.0).color(DIM));
                 if pill_button(ui, "Cancel").clicked() {
                     p.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             } else {
+                let unfinished = self.settings.unfinished_pull.clone();
+                if !unfinished.is_empty() {
+                    ui.label(RichText::new(format!("Unfinished download: {unfinished}")).size(14.0).color(TEXT));
+                    ui.label(RichText::new("Resuming continues from the part already downloaded.").size(12.0).color(DIM));
+                    ui.horizontal(|ui| {
+                        if pill_button(ui, "Resume").clicked() {
+                            self.pull_name = unfinished;
+                            self.start_pull(ctx);
+                        }
+                        if pill_button(ui, "Discard").clicked() {
+                            self.settings.unfinished_pull.clear();
+                            self.save();
+                        }
+                    });
+                    ui.add_space(14.0);
+                }
                 let mut go = false;
                 field_frame().show(ui, |ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut self.pull_name).frame(egui::Frame::NONE).hint_text("model:tag").desired_width(f32::INFINITY));
@@ -133,10 +178,16 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Keep model loaded").size(13.5).color(DIM));
             field_frame().show(ui, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.settings.keep_alive).frame(egui::Frame::NONE).hint_text("default (5m)").desired_width(110.0));
+                ui.add(egui::TextEdit::singleline(&mut self.settings.keep_alive).frame(egui::Frame::NONE).hint_text("default (30m)").desired_width(110.0));
             });
             ui.label(RichText::new("e.g. 30m, 1h, -1 = forever").size(12.0).color(DIM));
         });
+        ui.checkbox(&mut self.settings.preload_model, RichText::new("Preload the model when opening a chat").size(13.5))
+            .on_hover_text("Loads the model in the background so your first message doesn't wait. Uses memory while Marvin is open.");
+        ui.checkbox(&mut self.settings.show_images, RichText::new("Load images from answers automatically").size(13.5))
+            .on_hover_text("Off: you click to load each image. Loading contacts the website the image is hosted on.");
+        ui.checkbox(&mut self.settings.auto_compact, RichText::new("Compact long chats automatically").size(13.5))
+            .on_hover_text("When the context window is 80% full, older messages are summarised by the model. The originals stay in the chat file and can be restored.");
         ui.checkbox(&mut self.settings.auto_title, RichText::new("Generate chat titles with the model").size(13.5));
     }
 
