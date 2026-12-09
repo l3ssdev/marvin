@@ -340,9 +340,10 @@ impl App {
                 let mut r = ollama::stream_chat(&host, &model, &msgs, &tools, &params, &stop, &emit);
                 if let Some(e) = &r.error {
                     // "invalid character" is Ollama failing to parse a malformed tool call the model wrote
-                    if !tools.is_empty() && (e.contains("support tools") || e.contains("invalid character")) {
+                    if !tools.is_empty() && (e.contains("support tools") || e.contains("invalid character") || e.to_lowercase().contains("json")) {
                         emit(Event::Status("This model can't use connectors or memory tools; answering without them.".into()));
                         tools.clear();
+                        emit(Event::Reset);
                         r = ollama::stream_chat(&host, &model, &msgs, &tools, &params, &stop, &emit);
                     }
                 }
@@ -610,6 +611,10 @@ impl App {
                 Event::Thinking(t) => {
                     last.thinking += &t;
                     self.status = "Thinking…".into();
+                }
+                Event::Reset => {
+                    last.content.clear();
+                    last.thinking.clear();
                 }
                 Event::Status(s) => self.status = s,
                 Event::Sources(s) => last.sources = s,

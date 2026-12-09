@@ -121,6 +121,8 @@ pub enum Event {
     Remember(String),
     /// (chat id, title the chat had when generation started, generated title)
     Title(u64, String, String),
+    /// Discard what the current reply has streamed so far because the request is being retried.
+    Reset,
     Done,
     Error(String),
 }
