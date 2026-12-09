@@ -5,6 +5,7 @@ mod app;
 mod attach;
 mod icons;
 mod mcp;
+mod mermaid;
 mod net;
 mod ollama;
 mod webimg;

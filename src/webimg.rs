@@ -46,6 +46,13 @@ pub fn is_loading(url: &str) -> bool {
 
 /// Starts a background download unless one is already running.
 pub fn request(url: &str, ctx: &egui::Context) {
+    let u = url.to_string();
+    request_job(url, ctx, move || fetch(&u));
+}
+
+/// Runs `job` in the background and stores its image under `key`, unless that key is already being produced.
+pub fn request_job(key: &str, ctx: &egui::Context, job: impl FnOnce() -> Result<egui::ColorImage, String> + Send + 'static) {
+    let url = key;
     {
         let Ok(mut s) = store().lock() else { return };
         if matches!(s.get(url), Some(Slot::Loading)) {
@@ -55,9 +62,10 @@ pub fn request(url: &str, ctx: &egui::Context) {
     }
     let (url, ctx) = (url.to_string(), ctx.clone());
     std::thread::spawn(move || {
-        let slot = match fetch(&url) {
-            Ok(i) => Slot::Ready(i),
-            Err(e) => Slot::Failed(e),
+        let slot = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+            Ok(Ok(i)) => Slot::Ready(i),
+            Ok(Err(e)) => Slot::Failed(e),
+            Err(_) => Slot::Failed("rendering failed".into()),
         };
         if let Ok(mut s) = store().lock() {
             s.insert(url, slot);

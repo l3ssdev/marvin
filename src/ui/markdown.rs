@@ -21,6 +21,8 @@ const CODE_HEAD: Color32 = Color32::from_rgb(19, 19, 24);
 enum Seg {
     Text(String),
     Code { lang: String, code: String },
+    /// A closed ```mermaid block, drawn as a diagram.
+    Mermaid(String),
     Table { head: Vec<String>, aligns: Vec<egui::Align>, rows: Vec<Vec<String>> },
     Image { alt: String, url: String },
 }
@@ -163,6 +165,7 @@ fn split(content: &str) -> Vec<Seg> {
         let t = line.trim_start();
         if t.starts_with("```") {
             match code.take() {
+                Some((lang, body)) if lang.eq_ignore_ascii_case("mermaid") => segs.push(Seg::Mermaid(body)),
                 Some((lang, body)) => segs.push(Seg::Code { lang: lang.to_string(), code: body }),
                 None => {
                     if !text.is_empty() {
@@ -287,6 +290,7 @@ pub fn render(ui: &mut egui::Ui, cache: &mut CommonMarkCache, content: &str, key
                 CommonMarkViewer::new().show(ui, cache, t);
             }
             Seg::Code { lang, code } => code_block(ui, lang, code, (key, i)),
+            Seg::Mermaid(src) => diagram_block(ui, src, (key, i)),
             Seg::Table { head, aligns, rows } => table_block(ui, head, aligns, rows, (key, i)),
             Seg::Image { alt, url } => image_block(ui, alt, url, auto_images),
         }
@@ -632,6 +636,34 @@ fn gallery_block(ui: &mut egui::Ui, items: &[(String, String)], auto: bool) {
     ui.add_space(8.0);
 }
 
+/// A Mermaid diagram drawn locally; the source is shown as code if it can't be drawn.
+fn diagram_block(ui: &mut egui::Ui, src: &str, id: impl Hash + std::fmt::Debug) {
+    let key = crate::mermaid::key(src);
+    match poll_texture(ui, &key) {
+        Some(Ok(tex)) => {
+            ui.add_space(6.0);
+            let s = tex.resolution_vec2() / 2.0;
+            let scale = (ui.available_width() / s.x).min(1.0);
+            let r = egui::Frame::new().fill(CODE_BG).stroke(Stroke::new(1.0, BORDER)).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(8)).show(ui, |ui| {
+                ui.add(egui::Image::new(&tex).fit_to_exact_size(s * scale));
+            });
+            r.response.on_hover_text("Mermaid diagram");
+            ui.add_space(6.0);
+        }
+        Some(Err(_)) => code_block(ui, "mermaid", src, id),
+        None if crate::webimg::is_loading(&key) => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Drawing diagram…").size(13.0).color(DIM));
+            });
+        }
+        None => {
+            let owned = src.to_string();
+            crate::webimg::request_job(&key, ui.ctx(), move || crate::mermaid::render(&owned));
+        }
+    }
+}
+
 fn image_block(ui: &mut egui::Ui, alt: &str, url: &str, auto: bool) {
     let known = poll_texture(ui, url);
     ui.add_space(6.0);
@@ -697,6 +729,13 @@ mod block_tests {
         assert_eq!(aligns, &[egui::Align::Min, egui::Align::Max]);
         assert_eq!(rows[0], ["a | b", "**2**"]);
         assert!(matches!(&segs[2], Seg::Text(t) if t.contains("after")));
+    }
+
+    #[test]
+    fn closed_mermaid_fence_becomes_diagram() {
+        let segs = split("a\n```mermaid\nflowchart TD\nA-->B\n```\nb\n```mermaid\nflowchart TD");
+        assert!(segs.iter().any(|s| matches!(s, Seg::Mermaid(c) if c.contains("A-->B"))));
+        assert!(matches!(segs.last(), Some(Seg::Code { lang, .. }) if lang == "mermaid"));
     }
 
     #[test]

@@ -120,12 +120,13 @@ impl Settings {
 
     /// System prompt plus remembered facts about the user.
     pub fn full_system_prompt(&self) -> String {
+        let base = format!("{} For diagrams (flowcharts, sequence diagrams and similar) write a fenced ```mermaid block; Marvin draws it.", self.system_prompt);
         let facts: Vec<&str> = self.memory.iter().map(|m| m.trim()).filter(|m| !m.is_empty()).collect();
         if !self.memory_enabled || facts.is_empty() {
-            return self.system_prompt.clone();
+            return base;
         }
         let list = facts.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n");
-        format!("{}\n\nThings the user asked you to remember (use when relevant, never recite unprompted):\n{list}", self.system_prompt)
+        format!("{base}\n\nThings the user asked you to remember (use when relevant, never recite unprompted):\n{list}")
     }
 }
 
@@ -334,7 +335,8 @@ mod tests {
         s.memory = m;
         assert!(s.full_system_prompt().contains("- I use Fedora"));
         s.memory_enabled = false;
-        assert_eq!(s.full_system_prompt(), s.system_prompt);
+        assert!(s.full_system_prompt().starts_with(&s.system_prompt));
+        assert!(!s.full_system_prompt().contains("I use Fedora"));
     }
 
     #[test]
