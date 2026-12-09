@@ -8,6 +8,7 @@ edition = "2024"
 base64 = "0.23.1"
 dirs = "7.0.0"
 ed25519-dalek = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "x11", "wayland"] }
 egui_commonmark = { version = "0.27.0", features = ["better_syntax_highlighting"] }
 scraper = "0.29.0"

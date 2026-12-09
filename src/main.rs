@@ -7,6 +7,7 @@ mod icons;
 mod mcp;
 mod net;
 mod ollama;
+mod webimg;
 mod search;
 mod signing;
 mod storage;
